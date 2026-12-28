@@ -6,7 +6,7 @@
 
 | Setting | GeForce baseline per NVIDIA | `multiFrameCount` | `multiFrameIndex` calls in order | Maximum new viewer images per pair | Ideal phases within the pair |
 | --- | --- | ---: | --- | ---: | --- |
-| Off | Any | — | None | 0 | Viewer black or closed |
+| Off | Any | — | None | 0 | Viewer hidden or closed |
 | 2× | RTX 40 or 50 | 1 | 1 | 1 | ½ |
 | 3× | RTX 50 | 2 | 1, 2 | 2 | ⅓, ⅔ |
 | 4× | RTX 50 | 3 | 1, 2, 3 | 3 | ¼, ½, ¾ |
@@ -36,13 +36,13 @@ Begin with a deterministic 60 Hz source timeline and a display fast enough for t
 
 For a controlled comparison use `sceneTime = tPrevious + j × (tCurrent − tPrevious) / M`. Schedule against that timeline plus one fixed measured delay large enough for the batch to be ready. Present each selected image at the first available refresh at or after its target. When multiple candidates are due, take the newest due verified image, count older ones as dropped and preserve monotonic order. Expire queued candidates at resets and mode changes. Preserve the double gap across pairs for this baseline. Compare equal-interval pacing separately with the motion test in [validation](validation.md). Log stalls and lateness. Never accumulate an unbounded queue or report panel repeats as new output.
 
-Apply a mode change only at a source boundary. Stop publishing, invalidate queued results, clear the viewer, drain GPU work, resize slot storage and recheck support. Start a new history epoch with a reset batch. A failed change leaves the viewer black with a diagnostic. Test every ordered transition, including Off, under load.
+Apply a mode change only at a source boundary. Stop publishing, invalidate queued results, hold the last displayed image while the surface remains valid, drain GPU work, resize slot storage and recheck support. Start a new history epoch with a reset batch. For Off, a failed switch or surface replacement, hide the viewer and report status in the controls. Reveal it again only with verified output. Test every ordered transition, including Off, under load.
 
 ## Auto and Dynamic
 
 Track these as distinct vendor modes. [Streamline §§6.2–6.5][sl] says Auto can stop interpolation and Dynamic chooses the count, ignoring the fixed setting. Dynamic requires checking `bIsDynamicMFGSupported`. The guide cites D3D12, multi-frame support and driver 595.41 or newer. Its optional FPS target behaves differently with VSync. [NVIDIA's UI guidance][ui] associates Auto with GeForce RTX 40 and Dynamic with RTX 50.
 
-No equivalent direct-NGX automatic selector with a verified per-output contract was established in this review. Keep these entries unavailable for strict output until proven. A custom adaptive count would need separate testing and labeling. Neither Auto nor Dynamic substitutes for any required fixed setting. FSR needs its own provider limits.
+Keep Auto and Dynamic disabled for strict output until the direct NGX path can verify each generated image in these modes. A custom adaptive count would need separate testing and labeling. Neither Auto nor Dynamic substitutes for any required fixed setting. FSR needs its own provider limits.
 
 [ui]: https://github.com/NVIDIA/DLSS/blob/v310.9.16/doc/RTX%20UI%20Developer%20Guidelines.pdf
 [app]: https://www.nvidia.com/en-us/software/nvidia-app/release-highlights/

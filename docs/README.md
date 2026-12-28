@@ -1,10 +1,12 @@
 # Frame Ungen
 
-Research and implementation brief for Claude · 28 December 2026 · No application or GPU benchmark yet
+Frame Ungen aims to show only AI-generated intermediate frames from games. The first target is NVIDIA DLSS Frame Generation on Windows with Direct3D 12. AMD FSR support is planned.
 
-**Build a generated-only display for a game whose renderer we control.** Keep rendering every source frame offscreen. Give NVIDIA DLSS Frame Generation the game data it needs. Let exactly one piece of code write to the viewer's swap chain. It can show a verified intermediate image or clear to black. It can never choose the game's color buffer.
+## How it works
 
-The strongest evidence is NVIDIA's [DLSS-FG guide, printed pp. 21–24 and 102–103](https://github.com/NVIDIA/DLSS/blob/v310.9.16/doc/DLSS-FG%20Programming%20Guide.pdf). Direct NGX gives the host an interpolated texture, an optional real texture and a per-evaluation disable signal. **When interpolation is disabled, the interpolated texture contains a copy of the real frame.** Reading the signal is essential. NVIDIA describes normal alternating presentation. Omitting the real half is our experiment. No hardware result or NVIDIA endorsement is implied.
+The game renders source frames offscreen and supplies color, depth, motion vectors and camera data to DLSS. A single presentation path controls the viewer’s swap chain. The viewer opens on the first verified intermediate image. If generation skips a frame, the last verified image stays visible until the next one is ready. The viewer never selects the game’s color buffer.
+
+NVIDIA’s [DLSS-FG guide, printed pp. 21–24 and 102–103](https://github.com/NVIDIA/DLSS/blob/v310.9.16/doc/DLSS-FG%20Programming%20Guide.pdf) describes how direct NGX gives the host an interpolated texture, an optional real texture and a per-evaluation disable signal. **When interpolation is disabled, the interpolated texture contains a copy of the real frame.** Reading the signal is essential. Frame Ungen omits the rendered frames from NVIDIA’s usual alternating sequence. Hardware validation is pending.
 
 ## What people would see
 
@@ -12,10 +14,10 @@ The strongest evidence is NVIDIA's [DLSS-FG guide, printed pp. 21–24 and 102�
 Game simulation     R0          R1          R2          R3 (cut)    R4
 NGX result          copy R0     G0.5        G1.5        copy R3     G3.5
 Disable byte        1           0           0           1           0
-Viewer              black       G0.5        G1.5        black       G3.5
+Viewer              hidden      G0.5        G1.5        hold G1.5   G3.5
 ```
 
-Illustrative sequence, assuming interpolation resumes immediately after the cut. R is a rendered endpoint. G is an intermediate between two consecutive endpoints. Only the bottom row reaches the audience. Black means no game image. No original menus, loading screens, HUD or debug overlays appear in the first experiment. Keep controls and diagnostics outside the viewer. A later streaming version can keep a separate player view if capture selects only the verified viewer.
+Illustrative sequence, assuming interpolation resumes immediately after the cut. R is a rendered endpoint. G is an intermediate between two consecutive endpoints. Only the bottom row reaches the audience. At the cut, the viewer holds G1.5 for one extra interval. This can look like a brief pause. No original menus, loading screens, HUD or debug overlays appear in the first version. Keep controls and diagnostics outside the viewer. A later streaming version can keep a separate player view if capture selects only the verified viewer.
 
 The promise concerns **which frames are shown**. DLSS can reuse pixels, reconstruct a static image exactly or composite UI. No evidence here supports a claim that every pixel is newly invented. Super Resolution, Ray Reconstruction and DLAA alone produce no eligible midpoint. NVIDIA [distinguishes these features](https://developer.nvidia.com/rtx/dlss/get-started).
 
@@ -31,13 +33,13 @@ Include **2×, 3×, 4×, 5× and 6×**. Each label uses the conventional DLSS mu
 | Game with engine source or a supported rendering plugin | Next | Must access pre-present color, depth, motion, camera history, scene resets and the final presentation path. See [game integration](integration.md#moving-into-a-game). |
 | Game that already uses Streamline | Test separately | A matching flag exists. [Report #140](https://github.com/NVIDIA-RTX/Streamline/issues/140) says it was ignored on 2.14.16. No strict fallback guarantee found. |
 | Arbitrary installed game, screen capture or recorded video | No verified universal path | A desktop image lacks the required game buffers and authoritative per-image interpolation status. Dropping alternate presents can expose real frames. |
-| AMD FSR | Later | [AMD findings](fsr.md) cover the generated-only option and fallback cases. Treat interpolation and machine learning as separate claims for each version. |
+| AMD FSR | Later | [FSR integration](fsr.md) covers the generated-only option and fallback cases. Treat interpolation and machine learning as separate claims for each version. |
 
-## Start here, Claude
+## Implementation roadmap
 
-1. Read [DLSS evidence and tradeoffs](dlss.md), then [implementation contract](integration.md). Target Windows x64, D3D12, one SDR window, fixed 1080p, one interpolated frame per pair. Keep the SDK external. No framework or package manager has been selected.
-2. Prove a black-only window and test the admission rules with synthetic inputs. Then render a moving object offscreen, integrate NGX and record the disable byte on the first frame, steady motion and forced resets. On unsupported hardware, finish the policy tests and report the GPU portion blocked. Never label a mock result as DLSS.
-3. Run [the verification protocol](validation.md). Save the per-frame trace and a synchronized capture. A permanently black screen fails. A single real game frame also fails.
+1. Follow the [DLSS design](dlss.md) and [integration requirements](integration.md). Target Windows x64, D3D12, one SDR window, fixed 1080p, one interpolated frame per pair. Keep the SDK external.
+2. Test hidden startup, frame admission and holding the last verified image with synthetic inputs. Then render a moving object offscreen, integrate NGX and record the disable byte on the first frame, steady motion and forced resets. On unsupported hardware, finish the policy tests and report the GPU portion blocked. Never label a mock result as DLSS.
+3. Run [the verification protocol](validation.md). Save the per-frame trace and a synchronized capture. Any original frame, fallback flash or failure to resume motion fails the test.
 4. After passing at 2×, implement the full [mode matrix](modes.md) and integrate one source-accessible game scene. Test each supported multiplier and live changes. Keep the Streamline flag test optional. Leave UI compositing, recording features and FSR for later. No generic injector, launcher, backend, cross-vendor abstraction or replacement ML model is needed.
 
 **First milestone deliverable** — reproducible local build instructions, pinned SDK and driver details, capability report, passing safety tests and a short capture that demonstrates motion, a forced cut and recovery. Follow the [release checks](dlss.md#before-distribution) before packaging software.

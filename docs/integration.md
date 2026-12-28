@@ -1,6 +1,6 @@
 # Direct NGX implementation contract
 
-Proposed prototype, with no implementation in this repository. Use one process, one adapter, one D3D12 direct queue and one audience swap chain. Own the final presentation call. Keep game color and every unverified candidate offscreen, including before initialization and during recovery.
+For the first implementation, use one process, one adapter, one D3D12 direct queue and one audience swap chain. Own the final presentation call. Keep game color and every unverified candidate offscreen, including before initialization and during recovery.
 
 ## Machine and build inputs
 
@@ -15,7 +15,7 @@ Proposed prototype, with no implementation in this repository. Use one process, 
 
 ## Initialization order
 
-1. Start the viewer hidden. Create the device, direct queue, command allocators, fence/event and a flip-model swap chain with at least two buffers. Make the initial visible present a full opaque black clear. Do not inherit a game frame from an existing window. See [DXGI flip model][flip].
+1. Start the viewer hidden. Create the device, direct queue, command allocators, fence/event and a flip-model swap chain with at least two buffers. Keep rendering offscreen while hidden. Reveal the viewer only with a verified image ready for display. Prevent window background paint, uninitialized buffers and inherited game imagery from appearing during startup. See [DXGI flip model][flip].
 2. Initialize Reflex and validate low-latency status. Initialize NGX on the chosen device with `NVSDK_NGX_D3D12_Init_with_ProjectID`, a persistent project GUID, `NVSDK_NGX_ENGINE_TYPE_CUSTOM` for a custom renderer, engine version and writable data path. Use NVIDIA's application ID only if assigned. See [NGX declarations][ngx] and [guide][fg] pp. 8–10.
 3. Call `NVSDK_NGX_D3D12_GetCapabilityParameters`. Check the call result and [`NVSDK_NGX_Parameter_FrameGeneration_Available`][caps]. Record init result, update requirement and minimum driver fields when available. Resolve [the full mode list](modes.md). Use a separate mutable map from `NVSDK_NGX_D3D12_AllocateParameters` for feature operations. Serialize NGX calls on one thread.
 4. Allocate the resources below. Fill [`NVSDK_NGX_DLSSG_Create_Params`][params] with Width, Height, NativeBackbufferFormat, RenderWidth, RenderHeight and DynamicResolutionScaling false. Keep asynchronous creation disabled. Use the device's creation and visibility masks. Call [`NGX_D3D12_CREATE_DLSSG`][helper] on an open recording command list. Submit it and confirm completion. Treat NGX as modifying command-list state. Rebind subsequent render state or start a fresh list.
@@ -53,18 +53,22 @@ offscreen rendered color + depth + motion + camera data
                  /                 \
           accepted                  rejected
               |                         |
-      full texture copy          opaque black clear
-                 \                 /
-                viewer backbuffer
-                       |
-                    Present
+      full texture copy            skip viewer update
+              |                    hold image or stay hidden
+       viewer backbuffer
+              |
+           Present
 ```
+
+**A rejection skips the viewer update.** Before the first verified image, stay hidden. During gaps, leave the last verified image on screen without writing another backbuffer or calling viewer `Present`. Continue input, simulation and NGX evaluation independently of viewer presents. Keep the source frame limiter active so skipping VSync waits cannot spin the game loop.
+
+Discard queued images from an invalidated history. A previously displayed image may remain visible across a cut, but never submit it as a fresh result or use it to seed NGX. Longer gaps can look frozen. Report interruptions in the separate controls. Hide the viewer on shutdown, disabled generation, unrecoverable failure or loss of the display surface.
 
 Use a blocking reference run before optimizing. Preserve this order.
 
 1. Begin each simulation frame with [Reflex sleep][sleep] once before sampling input. Keep one monotonic simulation ID. Mark simulation, input, render submission and presents using the [latency markers][markers]. Use the Reflex SDK's guidance for additional out-of-band presents. Confirm multi-present marker association with NVIDIA before interpreting latency at 3× and above. Never invent simulation ticks for generated images.
-2. Freeze input resources, epoch, source ID and [mode](modes.md). Reject missing resources or invalid camera data before submitting work. On a history break assert `reset`. An explicitly reset batch seeds history and stays black. If evaluation was skipped, the next evaluated batch must seed again.
-3. Before each index, initialize its disable buffer to nonzero, for example four 0xFF bytes copied from an upload buffer in `COPY_DEST` state on the destination. Transition it to UAV. Clear the candidate to opaque black and order that clear with a UAV barrier. Use a fresh submission serial and mark CPU eligibility false. An unwritten flag must never look valid.
+2. Freeze input resources, epoch, source ID and [mode](modes.md). Reject missing resources or invalid camera data before submitting work. On a history break assert `reset`. An explicitly reset batch seeds history without updating the viewer. If evaluation was skipped, the next evaluated batch must seed again.
+3. Before each index, initialize its disable buffer to nonzero, for example four 0xFF bytes copied from an upload buffer in `COPY_DEST` state on the destination. Transition it to UAV. Initialize the private candidate texture and order any UAV clear with a UAV barrier. Never present the initialization contents as a fallback. Use a fresh submission serial and mark CPU eligibility false. An unwritten flag must never look valid.
 4. Populate `NVSDK_NGX_D3D12_DLSSG_Eval_Params` and the engine parameters. Call `NGX_D3D12_EVALUATE_DLSSG` once per index. On failure invalidate the whole batch and reinitialize history before retrying. Transition each disable buffer to `COPY_SOURCE`, [copy four bytes][copybuf] to its own readback offset and transition completed candidates to `COPY_SOURCE`. Follow [D3D12 barrier rules][barriers].
 5. Close and submit in order. Signal the direct queue fence and wait with a bounded timeout. Check completion and device health before reading. [Map does not synchronize GPU writes][readback]. [UINT64_MAX on the fence means device removal][fence]. A timeout never permits reuse of an in-flight slot. Quarantine pending work until completion or device teardown.
 6. Admit a batch only when all conditions below hold. An SDK-declared scene cut with successful evaluation already resets history internally. Reject its images and use that input as the new seed. Avoid forcing another reset solely because a reset batch returned a nonzero byte. That creates a permanent reset loop.
@@ -79,18 +83,20 @@ AND every result matches its source, index, serial and live resources
 AND every disable byte is zero
 ```
 
-7. For each scheduled output, recheck epoch eligibility and get [the current swap-chain buffer index][index]. On acceptance transition that buffer from `PRESENT` to `COPY_DEST` and [copy the full compatible candidate][copy]. Otherwise use `RENDER_TARGET` and clear the full surface opaque black. Transition back to `PRESENT`, call [Present][present] with sync interval 1 for the baseline and check the result. Fence the last GPU consumer before reusing resources or resetting allocators. The presentation function receives only validated candidates or a clear instruction. No game color handle, debug blit, UI pass or default original-frame branch may reach it.
-8. On device failure, stop publishing and hide or close the viewer if a clear cannot safely be presented. A failed Present may leave a prior verified image visible. Never hand control to ordinary game presentation on that window. Log the reason externally.
+7. For each scheduled output, recheck epoch eligibility. Skip rejected or stale results before touching the viewer. For a verified result, get [the current swap-chain buffer index][index]. Transition that buffer from `PRESENT` to `COPY_DEST` and [copy the full compatible candidate][copy]. Transition back to `PRESENT`, call [Present][present] with sync interval 1 for the baseline and check the result. Fence the last GPU consumer before reusing resources or resetting allocators. The presentation function receives only validated candidates. No game color handle, debug blit, UI pass or default original-frame branch may reach it.
+8. On device failure, stop publishing and hide or close the viewer. A failed Present may leave a prior verified image visible. Never hand control to ordinary game presentation on that window. Log the reason externally.
 
-For performance work, measure CPU waits first. A GPU-only conditional compositor can later sample the validity buffer and select candidate or black without a synchronous round trip. Keep per-slot ownership, nonzero initialization, barriers and the CPU-side failure checks. Re-run the same leak tests before adopting it.
+For performance work, measure CPU waits first. If readback stalls dominate, check completed batches asynchronously and hold the displayed image until a verified batch is ready. Preserve submission order, per-slot ownership, nonzero initialization, barriers and failure checks. Re-run the same leak tests before adopting it.
 
 ## Lifecycle
 
 | Event | Required behavior |
 | --- | --- |
-| Pause, load, menu, loss of focus, minimize or FG off | Stop publishing, clear when possible and invalidate queued images. On return require fresh history. |
+| Pause, load, menu or loss of focus | Hold the last verified image and invalidate queued images. On return require fresh history. |
+| Minimize or FG off | Hide the viewer and invalidate queued images. Reveal only with a fresh verified result. |
 | Camera teleport, seek, hard cut or missing input ID | Begin a new epoch, set reset and suppress that whole pair. Resume on a verified continuous pair. |
-| Resize, display change, HDR toggle or mode switch | Clear, stop issuing work, drain GPU, release references before [ResizeBuffers][resize]. Recreate resources and feature when dimensions or format change. Reject unsupported formats. Reset history. |
+| Fixed mode switch | Hold the current image while [changing modes](modes.md). Discard any pending results from the previous mode. |
+| Resize, display change or HDR toggle | Hide before invalidating the surface, stop issuing work, drain GPU and release references before [ResizeBuffers][resize]. Recreate resources and feature when dimensions or format change. Reject unsupported formats. Reset history and reveal with the first verified image on the new surface. |
 | Shutdown | Stop submission, wait for pending use, release feature via `NVSDK_NGX_D3D12_ReleaseFeature`, destroy allocated parameter maps via `NVSDK_NGX_D3D12_DestroyParameters`, call `NVSDK_NGX_D3D12_Shutdown1` with the device, then release device resources. See [guide][fg] pp. 9–16 and [API declarations][ngx]. |
 
 ## Moving into a game
@@ -99,7 +105,7 @@ Use Microsoft's [MiniEngine ModelViewer][mini] as a concrete source-access test 
 
 * [ModelViewer.cpp][model] uses `g_SceneDepthBuffer`, produces camera velocity, resolves temporal effects and renders particles. Start with camera-only motion and no particles. Verify per-object vectors before enabling moving objects.
 * [CameraVelocityCS.hlsl][velocity] packs previous minus current pixel position. [UnpackVelocity][unpack] shows why the packed buffer cannot be passed directly. Convert XY into a shader-readable floating-point texture. Check the actual depth and jitter conventions separately.
-* [Display.cpp][display] can draw directly into the swap chain on multiple SDR branches, composite overlays and call Present. Route all final SDR scene work into private color before UI. Replace the final display write with the validated path. Disable the original HDR and debug paths in the experiment. Keep frame timing and input progressing when no candidate is shown.
+* [Display.cpp][display] can draw directly into the swap chain on multiple SDR branches, composite overlays and call Present. Route all final SDR scene work into private color before UI. Replace the final display write with the validated path. Disable the original HDR and debug paths in the prototype. Keep frame timing and input progressing when no candidate is shown.
 * Audit every code path that writes, resolves, clears, presents or replaces the viewer surface. Trace alt-tab, window creation, loading movies and crash recovery. Confirm there is exactly one final owner before enabling audience mode. Preserve [Microsoft's license](https://github.com/microsoft/DirectX-Graphics-Samples/blob/6cbc15a09be3cfda26a02791e9f9321ba5e62b4e/LICENSE) if adapting the sample.
 
 For another game, require a documented way to access these resources and replace final output, or a separate dedicated viewer fed by a supported renderer export. If only a color capture, game settings toggle or pre-FG overlay hook is available, label the title unsupported. Do not promise a universal mod.

@@ -1,12 +1,12 @@
-# DLSS feasibility and evidence
+# DLSS presentation design
 
-Reviewed 28 December 2026. Facts below come from public SDK documents, headers, sample code and one identified field report. Timings are vendor estimates. No project runtime measurements exist.
+Performance figures are NVIDIA estimates. Frame Ungen benchmarks are pending.
 
 ## What makes direct NGX viable
 
 Use [NVIDIA DLSS SDK v310.9.16](https://github.com/NVIDIA/DLSS/releases/tag/v310.9.16), tree [9981c63](https://github.com/NVIDIA/DLSS/tree/9981c6350dc58c0ce21f024fd65e31e851c31689). The bundled [DLSS-FG Programming Guide][fg] says **310.7.0, June 2026** on its cover. Page numbers below use printed numbers, one behind PDF viewer indexing. Use headers from the pinned build for spelling and signatures.
 
-| Question | Source finding | Consequence |
+| Question | SDK behavior | Consequence |
 | --- | --- | --- |
 | Where does interpolation run? | [Guide][fg] pp. 2–3, 17–19. A stateful feature combines consecutive rendered colors with engine motion, depth and camera information. One evaluation generates one intermediate. | Continue rendering and evaluating in order. Hiding a source frame saves no simulation or rasterization work. |
 | Can we access it separately? | [D3D12 helper lines 31–82][d3d] binds required `pOutputInterpFrame` and optional `pOutputRealFrame`. [Guide][fg] p. 21 describes the latter as a copy with possible debug additions. | Leave real output null. Use distinct offscreen input and candidate textures. Omitting the real texture alone gives no display guarantee. |
@@ -21,10 +21,10 @@ This is a documented signal for SDK-declared fallback. It cannot prove what a pr
 
 NVIDIA recommends Streamline for normal integration. [Streamline v2.14.16](https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16), tree [625db07](https://github.com/NVIDIA-RTX/Streamline/tree/625db07d4bca5abc67d781c42af7e7fb0761f1b6), declares [`sl::DLSSGFlags::eShowOnlyInterpolatedFrame`][slflag]. Its [2.4.10 changelog](https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/changelog.txt#L576-L577) mentions a memory fix involving this flag. These establish that the option exists.
 
-Three findings prevent using it as the safety check.
+The viewer cannot rely on this flag alone.
 
 1. The [Streamline guide][slguide] §13 says the standard pacer always presents the real frame and may drop an interpolated frame. It gives no exception contract for this flag on resets, pauses or late frames. Sections 6, 12 and 20 describe automatic disabling, DXGI transitions and scene changes.
-2. [Issue #140](https://github.com/NVIDIA-RTX/Streamline/issues/140), filed 27 November 2026 and open with no replies when reviewed, reports D3D12 production x64 2.14.16.0 still displaying the original with this flag set. Both the options call and status were successful. This is one user's observation, unconfirmed here. Check for a fix when updating.
+2. [Issue #140](https://github.com/NVIDIA-RTX/Streamline/issues/140), filed 27 November 2026 and still open on 28 December 2026, reports D3D12 production x64 2.14.16.0 still displaying the original with this flag set. Both the options call and status were successful. This is one user's observation, unconfirmed here. Check for a fix when updating.
 3. The [state structure][slstate] reports a count since the previous query. It has no corresponding per-output disable buffer. A count of one could be a single real frame. The [plugin is distributed prebuilt](https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/README.md). Modifying its internals is outside the plan.
 
 ### Optional reproduction in NVIDIA's sample
@@ -69,7 +69,7 @@ For 1080p, two RGBA8 textures, a 32-bit depth resource and RG32F motion total ab
 
 ## Before distribution
 
-Review the pinned [NVIDIA RTX SDK license](https://github.com/NVIDIA/DLSS/blob/v310.9.16/LICENSE.txt), particularly §§1–4 and supplement §§1, 3–7. Keep vendor code, DLLs and assets out of this research repo. Use official SDK packages locally. Check authorized users, NVIDIA GPU use, redistribution terms, required notices and marks, cloud limitations and commercial notification via [NVIDIA's form](https://developer.nvidia.com/sw-notification). Follow the [RTX UI checklist](https://github.com/NVIDIA/DLSS/blob/v310.9.16/doc/RTX%20UI%20Developer%20Guidelines.pdf) for Reflex and hardware scheduling. Use release binaries for distribution. Recheck behavior after driver or over-the-air updates.
+Review the pinned [NVIDIA RTX SDK license](https://github.com/NVIDIA/DLSS/blob/v310.9.16/LICENSE.txt), particularly §§1–4 and supplement §§1, 3–7. Keep vendor code, DLLs and assets out of version control. Use official SDK packages locally. Check authorized users, NVIDIA GPU use, redistribution terms, required notices and marks, cloud limitations and commercial notification via [NVIDIA's form](https://developer.nvidia.com/sw-notification). Follow the [RTX UI checklist](https://github.com/NVIDIA/DLSS/blob/v310.9.16/doc/RTX%20UI%20Developer%20Guidelines.pdf) for Reflex and hardware scheduling. Use release binaries for distribution. Recheck behavior after driver or over-the-air updates.
 
 Use documented interfaces and authorized game builds. Check game, modding and anti-cheat terms before testing any third-party title. Do not patch proprietary binaries, bypass protections or ship development tools. Get vendor clarification on the unusual presentation order, Reflex requirements and branding before describing a public release as supported.
 
