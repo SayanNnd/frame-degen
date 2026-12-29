@@ -56,6 +56,8 @@ build-dlss/Release/FrameDegen.exe
 
 Pick the game's number and switch to the game. The viewer covers the game while the game is in front and lets mouse and keyboard through. `Ctrl+Alt+F9` switches between the game's own picture and 2×. `Ctrl+Alt+F8` switches the stats meter. `Ctrl+Alt+F10` quits. Windows draws a yellow border around the captured window. To skip the questions, use `--window "part of the title"`.
 
+The viewer starts again by itself when the game changes size, and hides while the game is minimized or behind another window. When no image can be shown for a second, it hides until images return, so the game is never stuck behind a frozen picture. It ends when the game closes. The console says when HDR is on or when the game seems to use exclusive fullscreen.
+
 Expect more delay than normal play, and about as many images per second as the game itself renders. The [limits](plan.md#window-mode) explain why. **How the viewer looks over a real game has not been tested yet.**
 
 | Command | Purpose |
@@ -74,7 +76,7 @@ Keys in the Lab viewer or in the console are `0` Off, `2` 2×, `p` pause, `c` fo
 
 ### Stats meter
 
-The panel in the top left corner is on by default. Start with `--no-meter` to leave it out. It is drawn on an approved image just before Present, so DLSS never sees it. Rates and times cover the last two seconds, and the text changes four times a second while new images arrive.
+The panel in the top left corner is on by default. Start with `--no-meter` to leave it out. It is drawn on an approved image just before Present, so DLSS never sees it. Rates and times cover the last two seconds, and the text changes about four times a second, also while the last image is held.
 
 | Line | Meaning |
 | --- | --- |
@@ -99,6 +101,7 @@ Values that are not measured show `n/a`. `--trace FILE` writes the same numbers 
 | `--verify 3600` | 3443 generated images presented, 157 held on cuts, 0 source frames exposed, object within 5.5 px of the midpoint of each 60 px step |
 | `--estimate --verify 600` | 573 presented, 27 held. 2.9% of the checked vectors were more than 1 px off, mostly beside uncovered background. Object within 12 px of the midpoint of each 60 px step |
 | Window mode, 3000 captured frames of our own 1280×800 test window | 2915 presented, 85 held, 333 repeated pictures skipped. Object within 6 px of the midpoint. 14.5 ms on average from capture to Present returning, 28.5 ms at most |
+| Window mode with changes, about 13 s | Resized twice, hidden, switched Off and back by hotkey messages, then closed. Restarted twice and ended cleanly |
 | Meter, 600 captured frames | Real 29.0 and AI 28.5 per second, equal to a recount from the trace. Costs about 0.5 ms per image |
 | Not covered | The viewer displayed over another window, capture from a physical display, latency, `dev` and `rel` runtimes compared, RTX 40, any real game |
 

@@ -16,6 +16,25 @@ using winrt::com_ptr;
 namespace wgc = winrt::Windows::Graphics::Capture;
 namespace wgd = winrt::Windows::Graphics::DirectX;
 
+namespace {
+// Shared with the event handlers, which can still be running while a capture closes.
+struct Signal {
+    winrt::handle arrived{CreateEventW(nullptr, FALSE, FALSE, nullptr)};
+    std::atomic<bool> closed = false;
+    std::atomic<int64_t> delivered = 0;
+};
+
+// The capture covers the whole window. Finds the client area inside it.
+RECT clientArea(HWND window) {
+    RECT frame{}, client{};
+    POINT origin{};
+    if (FAILED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &frame, sizeof frame)) || !GetClientRect(window, &client) ||
+        !ClientToScreen(window, &origin)) return {};
+    const LONG left = std::max(0L, origin.x - frame.left), top = std::max(0L, origin.y - frame.top);
+    return {left, top, left + client.right, top + client.bottom};
+}
+}
+
 struct WindowCapture::State {
     com_ptr<ID3D11Device5> device;
     com_ptr<ID3D11DeviceContext4> context;
@@ -28,16 +47,17 @@ struct WindowCapture::State {
     wgc::Direct3D11CaptureFramePool pool{nullptr};
     wgc::GraphicsCaptureSession session{nullptr};
     winrt::Windows::Graphics::SizeInt32 size{};
-    winrt::handle arrived{CreateEventW(nullptr, FALSE, FALSE, nullptr)};
-    std::atomic<bool> closed = false;
-    RECT picture{};
-    std::atomic<int64_t> delivered = 0;
+    std::shared_ptr<Signal> signal = std::make_shared<Signal>();
+    HWND window = nullptr;
+    RECT area{}, picture{};
     uint64_t skipped = 0;
 };
 
 WindowCapture::WindowCapture() : s(std::make_unique<State>()) {}
 
-WindowCapture::~WindowCapture() {
+WindowCapture::~WindowCapture() { close(); }
+
+void WindowCapture::close() {
     try {
         if (s->session) s->session.Close();
         if (s->pool) s->pool.Close();
@@ -45,6 +65,11 @@ WindowCapture::~WindowCapture() {
 }
 
 void WindowCapture::open(HWND window, IDXGIAdapter* adapter, ID3D12Device* device) {
+    close();
+    const uint64_t skipped = s->skipped;
+    s = std::make_unique<State>();
+    s->skipped = skipped;
+    s->window = window;
     com_ptr<ID3D11Device> base;
     com_ptr<ID3D11DeviceContext> baseContext;
     check_hresult(D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0,
@@ -59,16 +84,8 @@ void WindowCapture::open(HWND window, IDXGIAdapter* adapter, ID3D12Device* devic
     check_hresult(interop->CreateForWindow(window, winrt::guid_of<wgc::GraphicsCaptureItem>(), winrt::put_abi(s->item)));
     s->size = s->item.Size();
 
-    // The capture covers the whole window. Keep only the client area.
-    RECT frame{}, client{};
-    POINT origin{};
-    check_hresult(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &frame, sizeof frame));
-    winrt::check_bool(GetClientRect(window, &client));
-    winrt::check_bool(ClientToScreen(window, &origin));
-    s->picture.left = std::max(0L, origin.x - frame.left);
-    s->picture.top = std::max(0L, origin.y - frame.top);
-    s->picture.right = std::min<LONG>(s->size.Width, s->picture.left + client.right);
-    s->picture.bottom = std::min<LONG>(s->size.Height, s->picture.top + client.bottom);
+    s->area = clientArea(window);
+    s->picture = {s->area.left, s->area.top, std::min<LONG>(s->size.Width, s->area.right), std::min<LONG>(s->size.Height, s->area.bottom)};
 
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width = UINT(s->size.Width);
@@ -92,20 +109,19 @@ void WindowCapture::open(HWND window, IDXGIAdapter* adapter, ID3D12Device* devic
     // The system's capture border stays on: turning it off needs the user's consent and a packaged app.
     if (winrt::Windows::Foundation::Metadata::ApiInformation::IsPropertyPresent(L"Windows.Graphics.Capture.GraphicsCaptureSession", L"MinUpdateInterval"))
         s->session.MinUpdateInterval(std::chrono::milliseconds(1)); // the default can limit the rate
-    State* state = s.get();
-    s->pool.FrameArrived([state](auto&&, auto&&) {
+    s->pool.FrameArrived([signal = s->signal](auto&&, auto&&) {
         LARGE_INTEGER now;
         QueryPerformanceCounter(&now);
-        state->delivered = now.QuadPart;
-        SetEvent(state->arrived.get());
+        signal->delivered = now.QuadPart;
+        SetEvent(signal->arrived.get());
     });
-    s->item.Closed([state](auto&&, auto&&) { state->closed = true; SetEvent(state->arrived.get()); });
+    s->item.Closed([signal = s->signal](auto&&, auto&&) { signal->closed = true; SetEvent(signal->arrived.get()); });
     s->session.StartCapture();
 }
 
 WindowCapture::Status WindowCapture::acquire(DWORD timeoutMs, ID3D12CommandQueue* queue) {
-    WaitForSingleObject(s->arrived.get(), timeoutMs);
-    if (s->closed) return Status::Closed;
+    WaitForSingleObject(s->signal->arrived.get(), timeoutMs);
+    if (s->signal->closed) return Status::Closed;
     wgc::Direct3D11CaptureFrame frame{nullptr};
     while (auto next = s->pool.TryGetNextFrame()) { // newest only, older ones would add delay
         if (frame) ++s->skipped;
@@ -123,6 +139,10 @@ WindowCapture::Status WindowCapture::acquire(DWORD timeoutMs, ID3D12CommandQueue
 }
 
 ID3D12Resource* WindowCapture::texture() const { return s->texture.get(); }
-int64_t WindowCapture::delivered() const { return s->delivered; }
+int64_t WindowCapture::delivered() const { return s->signal->delivered; }
 uint64_t WindowCapture::skipped() const { return s->skipped; }
+bool WindowCapture::changed() const {
+    const RECT now = clientArea(s->window);
+    return !EqualRect(&now, &s->area);
+}
 RECT WindowCapture::picture() const { return s->picture; }

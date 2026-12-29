@@ -10,6 +10,7 @@ class Panel {
 public:
     static constexpr int kColumns = 44, kRows = 22;
 
+    ~Panel() { DeleteDC(dc_); }
     HRESULT create(ID3D12Device* device, UINT outputWidth, UINT outputHeight);
     void render(const std::wstring& text); // the GPU must not be reading the previous text
     void record(ID3D12GraphicsCommandList* list, ID3D12Resource* output) const; // R8G8B8A8, in the copy destination state
@@ -20,6 +21,8 @@ public:
 
 private:
     HDC dc_ = nullptr;
+    HFONT font_ = nullptr;
+    HBITMAP image_ = nullptr;
     const uint8_t* bitmap_ = nullptr;
     uint8_t* mapped_ = nullptr;
     std::vector<uint8_t> pixels_; // same as mapped_, which is very slow to read

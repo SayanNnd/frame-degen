@@ -91,4 +91,26 @@ private:
     bool seeded_ = false, pending_ = false;
 };
 
+// Window mode covers the game. What should the player see?
+struct Overlay {
+    bool on = true, paused = false, front = true, minimized = false;
+    double holding = 0; // seconds since the first source without an image, 0 after an image
+};
+
+enum class Screen {
+    Images, // the viewer shows new images
+    Hold,   // the viewer keeps its last image and takes no new sources
+    Game,   // the viewer is hidden, no new sources
+    Failing // the viewer is hidden, but generation continues so that it can return
+};
+
+// Longer than any cut needs, short enough that a failing generator does not leave the player with a frozen picture.
+constexpr double kHoldLimit = 1;
+
+inline Screen screen(const Overlay& o) {
+    if (!o.on || !o.front || o.minimized) return Screen::Game;
+    if (o.paused) return Screen::Hold;
+    return o.holding > kHoldLimit ? Screen::Failing : Screen::Images;
+}
+
 } // namespace policy

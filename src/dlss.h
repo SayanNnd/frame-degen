@@ -29,6 +29,7 @@ enum class Marker { SimulationStart, SimulationEnd, SubmitStart, SubmitEnd, Pres
 namespace dlss {
 Capability init(ID3D12Device* device, const wchar_t* dataPath, bool hags);
 bool create(ID3D12GraphicsCommandList* list, uint32_t width, uint32_t height, DXGI_FORMAT format);
+void release(); // the feature only, so that create() can use another size. The GPU must be idle.
 bool evaluate(ID3D12GraphicsCommandList* list, const EvalInputs& in, const Camera& camera);
 bool sleep();
 bool lowLatencyOn(); // meaningful only after about a hundred presents

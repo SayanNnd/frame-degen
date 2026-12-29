@@ -7,6 +7,7 @@ Capability init(ID3D12Device*, const wchar_t*, bool) {
     return {false, {}, {"DLSS: not in this build, configure with NGX_SDK_DIR"}};
 }
 bool create(ID3D12GraphicsCommandList*, uint32_t, uint32_t, DXGI_FORMAT) { return false; }
+void release() {}
 bool evaluate(ID3D12GraphicsCommandList*, const EvalInputs&, const Camera&) { return false; }
 bool sleep() { return false; }
 bool lowLatencyOn() { return false; }
@@ -112,6 +113,11 @@ bool create(ID3D12GraphicsCommandList* list, uint32_t width, uint32_t height, DX
     return NVSDK_NGX_SUCCEED(r);
 }
 
+void release() {
+    if (g_feature) NVSDK_NGX_D3D12_ReleaseFeature(g_feature);
+    g_feature = nullptr;
+}
+
 bool evaluate(ID3D12GraphicsCommandList* list, const EvalInputs& in, const Camera& camera) {
     NVSDK_NGX_D3D12_DLSSG_Eval_Params eval{};
     eval.pBackbuffer = in.color;
@@ -162,11 +168,10 @@ bool mark(Marker marker, uint64_t frame) {
 }
 
 void shutdown() {
-    if (g_feature) NVSDK_NGX_D3D12_ReleaseFeature(g_feature);
+    release();
     if (g_params) NVSDK_NGX_D3D12_DestroyParameters(g_params);
     if (g_ngx) NVSDK_NGX_D3D12_Shutdown1(g_device);
     if (g_reflex) reflex::unload();
-    g_feature = nullptr;
     g_params = nullptr;
     g_ngx = g_reflex = false;
 }

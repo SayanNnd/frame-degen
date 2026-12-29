@@ -4,11 +4,14 @@
 
 HRESULT Panel::create(ID3D12Device* device, UINT outputWidth, UINT outputHeight) {
     const int size = std::clamp(int(outputHeight) / 60, 14, 36);
+    DeleteDC(dc_); // a new output size starts over
+    DeleteObject(font_);
+    DeleteObject(image_);
     dc_ = CreateCompatibleDC(nullptr);
-    const HFONT font = CreateFontW(-size, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+    font_ = CreateFontW(-size, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                    ANTIALIASED_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
     TEXTMETRICW metrics{};
-    if (!dc_ || !font || !SelectObject(dc_, font) || !GetTextMetricsW(dc_, &metrics)) return E_FAIL;
+    if (!dc_ || !font_ || !SelectObject(dc_, font_) || !GetTextMetricsW(dc_, &metrics)) return E_FAIL;
     margin_ = size / 2;
     width_ = std::min(outputWidth, UINT(kColumns * metrics.tmAveCharWidth + 2 * margin_));
     height_ = std::min(outputHeight, UINT(kRows * metrics.tmHeight + 2 * margin_));
@@ -17,8 +20,8 @@ HRESULT Panel::create(ID3D12Device* device, UINT outputWidth, UINT outputHeight)
     BITMAPINFO info{};
     info.bmiHeader = {sizeof info.bmiHeader, LONG(width_), -LONG(height_), 1, 32, BI_RGB};
     void* bits = nullptr;
-    const HBITMAP bitmap = CreateDIBSection(dc_, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (!bitmap || !SelectObject(dc_, bitmap)) return E_FAIL;
+    image_ = CreateDIBSection(dc_, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!image_ || !SelectObject(dc_, image_)) return E_FAIL;
     bitmap_ = static_cast<const uint8_t*>(bits);
     SetTextColor(dc_, RGB(240, 240, 240));
     SetBkMode(dc_, TRANSPARENT);

@@ -7,6 +7,7 @@
 #include <d3dkmthk.h>
 #include <dwmapi.h>
 #include <dxgi1_6.h>
+#include <shellapi.h>
 #include <shlobj.h>
 #include <wrl/client.h>
 #include <winrt/base.h>
@@ -18,6 +19,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <utility>
 
 #include "capture.h"
 #include "dlss.h"
@@ -34,9 +36,10 @@ namespace {
 constexpr UINT kLabWidth = 1920, kLabHeight = 1080;
 constexpr DXGI_FORMAT kColorFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
 constexpr int kSourceHz = 60, kStep = 60, kStartX = 150, kEndX = 1470, kObjectSize = 300, kObjectY = 390;
+constexpr LONG kSmallest = 256; // window side in pixels
 constexpr int kToggleKey = 1, kQuitKey = 2, kMeterKey = 3;
 constexpr uint32_t kMode = 2; // docs/README.md: prove 2x before enabling the other multipliers
-// The software adapter needs over 5 s for one motion estimate on a two-core CI runner.
+// With two CPU threads the software adapter needs over 5 s for one motion estimate.
 constexpr DWORD kGpuTimeoutMs = 5000, kSoftwareTimeoutMs = 60000, kCaptureTimeoutMs = 5000;
 constexpr float kNear = 0.1f, kFar = 100, kObjectZ = 10, kBackgroundZ = 50;
 
@@ -169,11 +172,7 @@ public:
         createViewer();
         openTrace();
         puts(opt.synthetic ? "SYNTHETIC test images, not DLSS." : "DLSS 2x: up to 1 generated image per pair, originals hidden.");
-        if (!opt.synthetic) {
-            beginList();
-            if (!dlss::create(list.Get(), width, height, kColorFormat)) fatal("DLSS-FG feature creation failed", E_FAIL);
-            submit();
-        }
+        createGenerator();
         if (windowMode()) puts("Input estimated from the captured picture: motion vectors. Depth is flat. The interface may smear.\n"
                                "Anywhere: Ctrl+Alt+F9 Off or 2x, Ctrl+Alt+F8 meter, Ctrl+Alt+F10 quit. In this console: 0, 2, p, c, m, q.");
         else puts("Controls: 0 Off, 2 2x, p pause, c cut, m meter, q quit");
@@ -206,7 +205,7 @@ private:
     ComPtr<ID3D12Fence> fence;
     ComPtr<IDXGISwapChain3> swapChain;
     ComPtr<ID3D12DescriptorHeap> rtvHeap, dsvHeap, uavHeap, uavCpuHeap;
-    ComPtr<ID3D12Resource> color, depth, motion, candidate, disable, disableUpload, disableReadback;
+    ComPtr<ID3D12Resource> color, depth, motion, candidate, kept, disable, disableUpload, disableReadback;
     ComPtr<ID3D12Resource> colorReadback, candidateReadback, viewerReadback, motionReadback;
     HANDLE fenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     UINT64 fenceValue = 0;
@@ -226,8 +225,10 @@ private:
     uint64_t source = 0, shown = 0, held = 0;
     int objectX = kStartX;
     int scene = 0;
-    bool revealed = false;
-    std::vector<uint8_t> previousColor, currentColor, candidateImage, viewerImage;
+    bool revealed = false, panelShown = false;
+    double lastImage = 0, holdingSince = 0;
+    uint64_t restarts = 0, repaints = 0, wrongRepaints = 0;
+    std::vector<uint8_t> previousColor, currentColor, candidateImage, keptImage, viewerImage;
     std::vector<verify::Sample> samples;
     std::atomic<size_t> validationErrors = 0;
 
@@ -353,14 +354,66 @@ private:
         return h;
     }
 
+    // Everything that depends on the size of the window. Returns false when the window or the user has gone.
+    bool reopen() {
+        hide();
+        history.invalidate();
+        RECT last{};
+        for (int steady = 0; steady < 4; Sleep(50)) { // wait until the user stops dragging and the picture is usable
+            pump();
+            RECT client{};
+            if (g_controls.quit || !IsWindow(opt.target)) return false;
+            const bool usable = !IsIconic(opt.target) && GetClientRect(opt.target, &client) && client.right >= kSmallest && client.bottom >= kSmallest;
+            steady = usable && EqualRect(&client, &last) ? steady + 1 : 0;
+            last = client;
+        }
+        drain();
+        dlss::release();
+        openCapture();
+        createResources();
+        createGenerator();
+        check(swapChain->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, 0), "ResizeBuffers");
+        SetWindowPos(g_window, nullptr, 0, 0, int(width), int(height), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        ++restarts;
+        return true;
+    }
+
+    // Problems that Windows does not report as errors.
+    void warnAboutDisplay() {
+        QUERY_USER_NOTIFICATION_STATE state{};
+        if (SUCCEEDED(SHQueryUserNotificationState(&state)) && state == QUNS_RUNNING_D3D_FULL_SCREEN)
+            puts("The game seems to use exclusive fullscreen, which can hide the viewer. Choose borderless or windowed in the game.");
+        ComPtr<IDXGIFactory1> fresh; // an old factory keeps old display settings
+        if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&fresh)))) return;
+        const HMONITOR monitor = MonitorFromWindow(opt.target, MONITOR_DEFAULTTONEAREST);
+        ComPtr<IDXGIAdapter1> a;
+        for (UINT i = 0; SUCCEEDED(fresh->EnumAdapters1(i, a.ReleaseAndGetAddressOf())); ++i) {
+            ComPtr<IDXGIOutput> output;
+            for (UINT j = 0; SUCCEEDED(a->EnumOutputs(j, output.ReleaseAndGetAddressOf())); ++j) {
+                ComPtr<IDXGIOutput6> output6;
+                DXGI_OUTPUT_DESC1 desc{};
+                if (SUCCEEDED(output.As(&output6)) && SUCCEEDED(output6->GetDesc1(&desc)) && desc.Monitor == monitor &&
+                    desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020)
+                    puts("HDR is on for this display. Frame Degen shows SDR only, so colors can be wrong. Turn HDR off in Windows and in the game.");
+            }
+        }
+    }
+
     void openCapture() {
         try { capture.open(opt.target, adapter.Get(), device.Get()); }
         catch (const winrt::hresult_error& e) { fatal("This window cannot be captured", e.code()); }
         const RECT r = capture.picture();
-        if (r.right - r.left < 256 || r.bottom - r.top < 256) fatal("The window's picture is smaller than 256x256 or minimized", E_INVALIDARG);
+        if (r.right - r.left < kSmallest || r.bottom - r.top < kSmallest) fatal("The window's picture is smaller than 256x256 or minimized", E_INVALIDARG);
         width = UINT(r.right - r.left);
         height = UINT(r.bottom - r.top);
         printf("Capturing %ux%u\n", width, height);
+    }
+
+    void createGenerator() {
+        if (opt.synthetic) return;
+        beginList();
+        if (!dlss::create(list.Get(), width, height, kColorFormat)) fatal("DLSS-FG feature creation failed", E_FAIL);
+        submit();
     }
 
     void createResources() {
@@ -369,6 +422,7 @@ private:
         motion = texture(DXGI_FORMAT_R32G32_FLOAT, drawnAndComputed, kShaderRead);
         depth = texture(DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, kShaderRead);
         candidate = texture(kColorFormat, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, kCopySource);
+        kept = texture(kColorFormat, D3D12_RESOURCE_FLAG_NONE, kCopySource);
         disable = buffer(D3D12_HEAP_TYPE_DEFAULT, 4, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
         disableReadback = buffer(D3D12_HEAP_TYPE_READBACK, 4, kCopyDest);
         disableUpload = buffer(D3D12_HEAP_TYPE_UPLOAD, 12, D3D12_RESOURCE_STATE_GENERIC_READ);
@@ -706,7 +760,7 @@ private:
             line(L"%-26ls %8hs %8hs", label, meter::number(r.average(t)).c_str(), meter::number(r.percentile(t, 95)).c_str());
         };
         const auto real = meters.real.rate(t), ai = meters.ai.rate(t);
-        line(L"FRAME DEGEN  %ls", opt.synthetic ? L"SYNTHETIC, NOT DLSS" : L"DLSS 2x active");
+        line(L"FRAME DEGEN  %ls", opt.synthetic ? L"SYNTHETIC, NOT DLSS" : t - lastImage > 0.3 ? L"DLSS 2x, holding" : L"DLSS 2x active");
         fps(L"Real, captured or rendered", real);
         fps(L"AI, unique generated", ai);
         fps(L"Total, real + AI", meter::sum(real, ai));
@@ -749,20 +803,37 @@ private:
         return true;
     }
 
-    HRESULT present(verify::Sample* sample) {
+    // Holds keep the last admitted image. Its panel still has to change.
+    void refreshPanel() {
+        if (!revealed || (seconds() - panelTime < 0.35 && panelShown == g_controls.meter) || (!panelShown && !g_controls.meter)) return;
+        if (!opt.verify) { present(nullptr, false); return; }
+        verify::Sample sample;
+        present(&sample, false);
+        wrongRepaints += !sample.matchesCandidate;
+    }
+
+    // Shows the candidate, or again the image that was admitted last.
+    HRESULT present(verify::Sample* sample, bool admitted = true) {
         const double before = seconds();
         const bool covered = g_controls.meter;
         if (covered) {
-            if (before - panelTime >= 0.25) { panel.render(panelText(before)); panelTime = before; }
+            if (before - panelTime >= 0.25 || !admitted) { panel.render(panelText(before)); panelTime = before; }
             frame.meter = (seconds() - before) * 1000;
             meters.meter.add(before, *frame.meter);
         }
         ComPtr<ID3D12Resource> back;
         check(swapChain->GetBuffer(swapChain->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&back)), "GetBuffer");
         beginList();
+        if (admitted) {
+            auto keep = transition(kept.Get(), kCopySource, kCopyDest), done = transition(kept.Get(), kCopyDest, kCopySource);
+            list->ResourceBarrier(1, &keep);
+            list->CopyResource(kept.Get(), candidate.Get());
+            list->ResourceBarrier(1, &done);
+            if (sample) keptImage = candidateImage;
+        }
         auto in = transition(back.Get(), D3D12_RESOURCE_STATE_PRESENT, kCopyDest);
         list->ResourceBarrier(1, &in);
-        list->CopyResource(back.Get(), candidate.Get());
+        list->CopyResource(back.Get(), kept.Get());
         if (covered) panel.record(list.Get(), back.Get()); // only ever on the swap chain, after admission
         if (sample) {
             auto toRead = transition(back.Get(), kCopyDest, kCopySource);
@@ -775,21 +846,24 @@ private:
         if (sample) {
             readImage(viewerReadback.Get(), viewerImage);
             sample->index = 1;
-            sample->matchesCandidate = sameOutsidePanel(viewerImage, candidateImage, covered) && (!covered || panelIntact(viewerImage));
+            sample->matchesCandidate = sameOutsidePanel(viewerImage, keptImage, covered) && (!covered || panelIntact(viewerImage));
             sample->matchesPrevious = sameOutsidePanel(viewerImage, previousColor, covered);
             sample->matchesCurrent = sameOutsidePanel(viewerImage, currentColor, covered);
             sample->center = objectCenter(viewerImage, width);
         }
-        if (!opt.synthetic) mark(Marker::PresentStart);
+        if (!opt.synthetic && admitted) mark(Marker::PresentStart);
         if (!revealed && opt.windowed()) ShowWindow(g_window, windowMode() || IsWindowVisible(g_window) ? SW_SHOWNA : SW_SHOW); // still cloaked
         const HRESULT hr = swapChain->Present(1, 0);
         check(hr, "Present");
-        if (!opt.synthetic) mark(Marker::PresentEnd);
+        if (!opt.synthetic && admitted) mark(Marker::PresentEnd);
         if (!revealed && opt.windowed()) {
             check(DwmFlush(), "DwmFlush");
             cloak(false);
         }
         revealed = true;
+        panelShown = covered;
+        if (admitted) lastImage = seconds();
+        else ++repaints;
         if (!opt.synthetic && shown == 200 && !dlss::lowLatencyOn()) fatal("Reflex low latency did not engage", E_FAIL);
         return hr;
     }
@@ -825,6 +899,7 @@ private:
             DispatchMessageW(&msg);
         }
         while (!opt.verify && _kbhit()) onKey(_getch());
+        refreshPanel();
     }
 
     void loop() {
@@ -879,7 +954,8 @@ private:
         LARGE_INTEGER hz;
         QueryPerformanceFrequency(&hz);
         int64_t last = now();
-        bool rest = true;
+        bool rest = true, front = false, failing = false;
+        bool fresh = true; // no previous picture to compare with
         while (!g_controls.quit && (!opt.verify || source < opt.verify)) {
             if (rest && !dlss::sleep()) fatal("Reflex sleep failed", E_FAIL); // once per source
             rest = false;
@@ -888,27 +964,34 @@ private:
             catch (const winrt::hresult_error& e) { fatal("Capture failed", e.code()); }
             const int64_t arrived = now();
             pump();
-            // shortcut: a new size needs new resources, so the user starts again. Recreate them if games resize often.
-            if (status == WindowCapture::Status::Resized) { puts("The game window changed size. Start again to continue."); break; }
-            if (status == WindowCapture::Status::Closed) { puts("The game window closed."); break; }
-            if (opt.verify && arrived - last > hz.QuadPart * kCaptureTimeoutMs / 1000) fatal("No new pictures from the window", E_FAIL);
-            const bool front = opt.verify || GetForegroundWindow() == opt.target;
-            if (!front || !g_controls.on || g_controls.surfaceLost) { // the game's own window shows instead
-                hide();
-                history.invalidate();
-                g_controls.surfaceLost = false;
+            if (status == WindowCapture::Status::Closed || !IsWindow(opt.target)) { puts("The game window closed."); break; }
+            const bool minimized = IsIconic(opt.target);
+            if (!minimized && (status == WindowCapture::Status::Resized || capture.changed())) {
+                puts("The game window changed. Starting again with its new size.");
+                if (!reopen()) break;
+                fresh = rest = true;
+                front = false;
+                last = now();
+                continue;
             }
-            if (!front || !g_controls.on || g_controls.paused) { history.invalidate(); continue; }
+            if (opt.verify && arrived - last > hz.QuadPart * kCaptureTimeoutMs / 1000) fatal("No new pictures from the window", E_FAIL);
+            const bool wasFront = std::exchange(front, opt.verify || GetForegroundWindow() == opt.target);
+            if (front && !wasFront) warnAboutDisplay();
+            const policy::Screen screen = policy::screen({g_controls.on, g_controls.paused, front, minimized, holdingSince ? seconds() - holdingSince : 0});
+            if (screen != policy::Screen::Images && screen != policy::Screen::Hold) hide(); // the game's own window shows instead
+            if (screen == policy::Screen::Failing && !std::exchange(failing, true)) puts("No usable images for a second. Showing the game until they return.");
+            if (g_controls.surfaceLost) { hide(); history.invalidate(); g_controls.surfaceLost = false; }
+            if (screen == policy::Screen::Game || screen == policy::Screen::Hold) { history.invalidate(); holdingSince = 0; continue; }
             follow();
             if (status != WindowCapture::Status::Frame) continue;
 
             const MotionStats stats = analyze();
             const int64_t analyzed = now();
-            if (stats.repeated() && source) { ++repeats; continue; }
+            if (stats.repeated() && !fresh) { ++repeats; continue; }
             estimator.accept();
             // After a long gap the two pictures are no longer neighbours.
-            const bool cut = !source || g_controls.cut || stats.cut() || arrived - last > hz.QuadPart / 4;
-            g_controls.cut = false;
+            const bool cut = fresh || g_controls.cut || stats.cut() || arrived - last > hz.QuadPart / 4;
+            g_controls.cut = fresh = false;
             last = arrived;
             rest = true;
             ++source;
@@ -919,6 +1002,7 @@ private:
             mark(Marker::Input);
             mark(Marker::SimulationEnd);
             finishSource(cut);
+            if (!holdingSince) failing = false;
             const int64_t spent = now() - arrived;
             if (source > 10) { busy += spent; estimateTime += analyzed - arrived; slowest = std::max(slowest, spent); ++timed; } // the first ones warm up
         }
@@ -966,9 +1050,10 @@ private:
         }
         const bool admit = verdict == policy::Verdict::Admit && history.current(batch) && !g_controls.surfaceLost;
         HRESULT hr = S_OK;
-        if (admit) { hr = present(opt.verify ? &sample : nullptr); ++shown; }
+        if (admit) { hr = present(opt.verify ? &sample : nullptr); ++shown; holdingSince = 0; }
         else {
             ++held;
+            if (!holdingSince) holdingSince = seconds();
             ++(verdict == policy::Verdict::Seeding ? cuts : verdict == policy::Verdict::Disabled ? rejected : failed);
             lastHold = verdict == policy::Verdict::Seeding ? "scene cut or restart" : verdict == policy::Verdict::Disabled ? "rejected by the generator" :
                        verdict == policy::Verdict::Incomplete ? "generation failed" : "out of date";
@@ -1012,8 +1097,11 @@ private:
             for (const verify::Sample& s : samples)
                 if (s.index) worst = std::max(worst, std::abs(s.center - (s.previousX + (s.currentX - s.previousX) * s.index / s.mode)));
             printf("Largest distance from the expected position: %.1f px\n", worst);
-            if (opt.verify > 20 && shown < opt.verify / 2) { ++faults; puts("FAULT fewer than half of the sources gave an image"); }
+            if (source > 20 && shown < source / 2) { ++faults; puts("FAULT fewer than half of the sources gave an image"); }
         }
+        if (windowMode() || repaints)
+            printf("Restarts for a changed window %llu, meter updates during holds %llu\n", restarts, repaints);
+        if (wrongRepaints) { ++faults; printf("FAULT %llu meter updates changed the held image\n", wrongRepaints); }
         if (motionChecked) {
             const double wrong = 100.0 * double(motionWrong) / double(motionChecked);
             printf("Estimated motion more than 1 px off: %.2f%% of %zu pixels\n", wrong, motionChecked);

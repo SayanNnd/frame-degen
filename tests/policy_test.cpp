@@ -231,6 +231,14 @@ static void analyzer() {
 }
 
 int main() {
+    scenario = "overlay";
+    CHECK(screen({}) == Screen::Images);
+    CHECK(screen({true, true}) == Screen::Hold);
+    for (const Overlay& o : {Overlay{false}, Overlay{true, true, false}, Overlay{true, false, true, true}, Overlay{false, true, true, false, 9}})
+        CHECK(screen(o) == Screen::Game); // off, alt-tab and minimize always win
+    CHECK(screen({true, false, true, false, 0.2}) == Screen::Images); // a cut
+    CHECK(screen({true, false, true, false, 1.5}) == Screen::Failing);
+
     capability();
     for (mode = kMinMode; mode <= kMaxMode; ++mode) {
         scenario = "reset then two healthy inputs";
