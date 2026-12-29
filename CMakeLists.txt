@@ -17,8 +17,8 @@ set(NGX_RUNTIME "dev" CACHE STRING "nvngx_dlssg.dll flavour to copy beside the e
 add_compile_options(/W4 /WX /permissive- /utf-8)
 add_compile_definitions(UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 
-add_executable(FrameDegen src/main.cpp src/dlss.cpp)
-target_link_libraries(FrameDegen PRIVATE d3d12 dxgi dwmapi gdi32 user32)
+add_executable(FrameDegen src/main.cpp src/dlss.cpp src/capture.cpp src/motion.cpp)
+target_link_libraries(FrameDegen PRIVATE d3d11 d3d12 d3dcompiler dxgi dwmapi gdi32 user32 windowsapp)
 
 if(NGX_SDK_DIR)
   find_library(NGX_LIB nvsdk_ngx_s PATHS "${NGX_SDK_DIR}/lib/Windows_x86_64/x64" NO_DEFAULT_PATH REQUIRED)
@@ -38,3 +38,10 @@ target_include_directories(policy_test PRIVATE src)
 add_test(NAME policy COMMAND policy_test)
 # WARP makes this independent of the GPU. No window is shown.
 add_test(NAME viewer COMMAND FrameDegen --synthetic --warp --verify 240 --trace viewer-trace.csv)
+add_test(NAME motion COMMAND FrameDegen --synthetic --estimate --warp --verify 12)
+# Captures a window placed beyond every display. Needs DLSS hardware, so only DLSS builds have it.
+if(NGX_SDK_DIR)
+  add_executable(sample_window tests/sample_window.cpp)
+  target_link_libraries(sample_window PRIVATE gdi32 user32)
+  add_test(NAME window COMMAND sample_window $<TARGET_FILE:FrameDegen> --verify 600)
+endif()

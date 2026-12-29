@@ -46,24 +46,41 @@ build-dlss/Release/FrameDegen.exe --capability
 build-dlss/Release/FrameDegen.exe --verify 600 --trace trace.csv
 ```
 
+### Try Window mode on a game
+
+Use an offline single-player game in borderless or windowed mode, with HDR off. Start the game, then run the DLSS build and press `1`.
+
+```powershell
+build-dlss/Release/FrameDegen.exe
+```
+
+Pick the game's number and switch to the game. The viewer covers the game while the game is in front and lets mouse and keyboard through. `Ctrl+Alt+F9` switches between the game's own picture and 2×. `Ctrl+Alt+F10` quits. Windows draws a yellow border around the captured window. To skip the questions, use `--window "part of the title"`.
+
+Expect more delay than normal play, and about as many images per second as the game itself renders. The [limits](plan.md#window-mode) explain why. **How the viewer looks over a real game has not been tested yet.**
+
 | Command | Purpose |
 | --- | --- |
-| `FrameDegen.exe` | DLSS 2× viewer window. Exits with code 2 and the reason when any requirement fails. |
+| `FrameDegen.exe` | Asks for a mode: Window, Injector (planned, cannot be started) or Lab. Exits with code 2 and the reason when any requirement fails. |
+| `--mode window`, `--mode lab` | Skip the question. |
+| `--window NAME`, `--list-windows` | Choose the game by part of its title or by the handle from the list. |
 | `--capability` | Adapter, driver, HAGS, Reflex, NGX and mode report. |
-| `--synthetic` | Viewer with synthetic images, cuts and injected faults. Add `--warp` for the software adapter. |
-| `--verify N` | Run N source frames without a window and compare pixels just before Present. Exits with code 1 on a fault. Add `--show` to see it. |
+| `--estimate` | Lab with estimated motion and flat depth, as in Window mode. Reports the share of wrong vectors. |
+| `--synthetic` | Lab with synthetic images, cuts and injected faults. Add `--warp` for the software adapter. |
+| `--verify N` | Run N source frames without a window and compare pixels just before Present. Exits with code 1 on a fault. Add `--show` to see it, Lab only. |
 | `--trace FILE`, `--debug-layer` | CSV line per source frame. D3D12 validation, which needs the Graphics Tools feature. |
 
-Keys in the viewer or its console are `0` Off, `2` 2×, `p` pause, `c` forced cut and `q` quit.
+Keys in the Lab viewer or in the console are `0` Off, `2` 2×, `p` pause, `c` forced cut and `q` quit.
 
-**Status** — 2× passes the hidden pixel check with real DLSS on one configuration. 3× to 6× are not implemented yet. The policy tests already cover all five.
+**Status** — 2× passes the hidden pixel check with real DLSS on one configuration, in the Lab and with a captured test window. 3× to 6× are not implemented yet. The policy tests already cover all five.
 
 | Item | Measured 30 December 2026 |
 | --- | --- |
 | GPU, driver | RTX 5050 Laptop, 621.24 (32.0.16.2124), HAGS on, `MultiFrameCountMax` 5 |
 | Runtime | `nvngx_dlssg.dll` 310.9.16.0 |
 | `--verify 3600` | 3443 generated images presented, 157 held on cuts, 0 source frames exposed, object within 5.5 px of the midpoint of each 60 px step |
-| Not covered | Capture from a physical display, latency, `dev` and `rel` runtimes compared, RTX 40, any real game |
+| `--estimate --verify 600` | 573 presented, 27 held. 2.9% of the checked vectors were more than 1 px off, mostly beside uncovered background. Object within 12 px of the midpoint of each 60 px step |
+| Window mode, 3000 captured frames of our own 1280×800 test window | 2915 presented, 85 held, 333 repeated pictures skipped. Object within 6 px of the midpoint. 14.5 ms on average from capture to Present returning, 28.5 ms at most |
+| Not covered | The viewer displayed over another window, capture from a physical display, latency, `dev` and `rel` runtimes compared, RTX 40, any real game |
 
 ## Feasibility by target
 
@@ -72,7 +89,7 @@ Keys in the viewer or its console are `0` Off, `2` 2×, `p` pause, `c` forced cu
 | Small D3D12 renderer with source access | Build first | Direct NGX gives the application both output selection and a way to reject copies. |
 | Game with engine source or a supported rendering plugin | Next | Must access pre-present color, depth, motion, camera history, scene resets and the final presentation path. See [game integration](integration.md#moving-into-a-game). |
 | Game that already uses Streamline | Test separately | A matching flag exists. [Report #140](https://github.com/NVIDIA-RTX/Streamline/issues/140) says it was ignored on 2.14.16. No strict fallback guarantee found. |
-| Installed game without source access | Two modes, see [the plan](plan.md) | Window mode captures the game and estimates motion. Injector mode would share the game’s own buffers. Other projects report that both work. Neither is verified here until our own tests pass. |
+| Installed game without source access | Two modes, see [the plan](plan.md) | Window mode captures the game and estimates motion. Injector mode would share the game’s own buffers. Other projects report that both work. Window mode works here with a captured test window. No game has been tried. |
 | Another program’s generated output, or recorded video | No | Without the per-image interpolation status, dropping alternate frames can expose real ones. |
 | AMD FSR | Later | [FSR integration](fsr.md) covers the generated-only option and fallback cases. Treat interpolation and machine learning as separate claims for each version. |
 

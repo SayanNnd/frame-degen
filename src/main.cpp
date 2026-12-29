@@ -1,5 +1,5 @@
-// Frame Degen lab: renders a moving object offscreen and shows only verified intermediate images.
-// First milestone of docs/README.md: 2x, fixed 1080p SDR, blocking reference path.
+// Frame Degen: takes source frames from the built-in lab scene or a captured window and shows only verified
+// intermediate images. 2x, SDR, blocking reference path. See docs/README.md and docs/plan.md.
 #include <windows.h>
 #include <conio.h>
 #include <d3d12.h>
@@ -9,6 +9,7 @@
 #include <dxgi1_6.h>
 #include <shlobj.h>
 #include <wrl/client.h>
+#include <winrt/base.h>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -17,7 +18,9 @@
 #include <functional>
 #include <string>
 
+#include "capture.h"
 #include "dlss.h"
+#include "motion.h"
 #include "policy.h"
 #include "verify.h"
 
@@ -25,17 +28,21 @@ using Microsoft::WRL::ComPtr;
 
 namespace {
 
-constexpr UINT kWidth = 1920, kHeight = 1080, kPitch = kWidth * 4;
-static_assert(kPitch % D3D12_TEXTURE_DATA_PITCH_ALIGNMENT == 0);
-constexpr UINT64 kImageBytes = UINT64(kPitch) * kHeight;
+constexpr UINT kLabWidth = 1920, kLabHeight = 1080;
 constexpr DXGI_FORMAT kColorFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
 constexpr int kSourceHz = 60, kStep = 60, kStartX = 150, kEndX = 1470, kObjectSize = 300, kObjectY = 390;
+constexpr int kToggleKey = 1, kQuitKey = 2;
 constexpr uint32_t kMode = 2; // docs/README.md: prove 2x before enabling the other multipliers
-constexpr DWORD kGpuTimeoutMs = 5000;
+constexpr DWORD kGpuTimeoutMs = 5000, kCaptureTimeoutMs = 5000;
 constexpr float kNear = 0.1f, kFar = 100, kObjectZ = 10, kBackgroundZ = 50;
 
+enum class Mode { Unset, Lab, Window, Injector };
+
 struct Options {
-    bool synthetic = false, warp = false, debug = false, capability = false, show = false;
+    Mode mode = Mode::Unset;
+    HWND target = nullptr; // Window mode
+    std::wstring targetName;
+    bool synthetic = false, warp = false, debug = false, capability = false, show = false, estimate = false, listWindows = false;
     uint64_t verify = 0;
     std::wstring trace;
     bool windowed() const { return !verify || show; } // automated runs never put a window on screen
@@ -50,6 +57,7 @@ void check(HRESULT hr, const char* what) {
 
 struct Controls {
     bool on = true, paused = false, focusLost = false, minimized = false, cut = false, surfaceLost = false, quit = false;
+    bool overlay = false;   // Window mode: the game keeps the focus
     bool automated = false; // --verify runs must not depend on who holds focus
 } g_controls;
 HWND g_window;
@@ -77,7 +85,7 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM w, LPARAM l) {
     case WM_ERASEBKGND: return 1; // never paint a background
     case WM_CHAR: onKey(int(w)); return 0;
     case WM_CLOSE: g_controls.quit = true; return 0;
-    case WM_ACTIVATEAPP: g_controls.focusLost = !w && !g_controls.automated; return 0;
+    case WM_ACTIVATEAPP: g_controls.focusLost = !w && !g_controls.automated && !g_controls.overlay; return 0;
     case WM_SIZE:
         g_controls.minimized = w == SIZE_MINIMIZED;
         if (g_controls.minimized) g_controls.surfaceLost = true;
@@ -85,7 +93,7 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM w, LPARAM l) {
     case WM_DISPLAYCHANGE: g_controls.surfaceLost = true; return 0;
     case WM_GETMINMAXINFO: { // keep the client area at 1080p even when the frame exceeds the desktop
         auto info = reinterpret_cast<MINMAXINFO*>(l);
-        info->ptMaxTrackSize = {kWidth * 2, kHeight * 2};
+        info->ptMaxTrackSize = {16384, 16384};
         return 0;
     }
     }
@@ -125,10 +133,12 @@ constexpr auto kTarget = D3D12_RESOURCE_STATE_RENDER_TARGET;
 constexpr auto kUav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 
 // Object center from a stable interior row: the object is bright, both backgrounds are dark.
-double objectCenter(const std::vector<uint8_t>& image) {
-    const uint8_t* row = image.data() + size_t(kPitch) * (kObjectY + kObjectSize / 2);
+double objectCenter(const std::vector<uint8_t>& image, UINT width) {
+    const size_t start = size_t(width) * 4 * (kObjectY + kObjectSize / 2);
+    if (start + size_t(width) * 4 > image.size()) return -1;
+    const uint8_t* row = image.data() + start;
     int first = -1, last = -1;
-    for (int x = 0; x < int(kWidth); ++x)
+    for (int x = 0; x < int(width); ++x)
         if (row[x * 4] > 128) { if (first < 0) first = x; last = x + 1; }
     return first < 0 ? -1 : (first + last) / 2.0;
 }
@@ -149,17 +159,20 @@ public:
                   "Use --synthetic to exercise the viewer path without DLSS.\n", stderr);
             return 2;
         }
+        if (windowMode()) openCapture();
         createResources();
         createViewer();
         openTrace();
         puts(opt.synthetic ? "SYNTHETIC test images, not DLSS." : "DLSS 2x: up to 1 generated image per pair, originals hidden.");
         if (!opt.synthetic) {
             beginList();
-            if (!dlss::create(list.Get(), kWidth, kHeight, kColorFormat)) fatal("DLSS-FG feature creation failed", E_FAIL);
+            if (!dlss::create(list.Get(), width, height, kColorFormat)) fatal("DLSS-FG feature creation failed", E_FAIL);
             submit();
         }
-        puts("Controls: 0 Off, 2 2x, p pause, c cut, q quit");
-        loop();
+        if (windowMode()) puts("Input estimated from the captured picture: motion vectors. Depth is flat. The interface may smear.\n"
+                               "Anywhere: Ctrl+Alt+F9 Off or 2x, Ctrl+Alt+F10 quit. In this console: 0, 2, p, c, q.");
+        else puts("Controls: 0 Off, 2 2x, p pause, c cut, q quit");
+        windowMode() ? captureLoop() : loop();
         ShowWindow(g_window, SW_HIDE);
         drain(); // Present queues work after the last submission
         dlss::shutdown();
@@ -168,6 +181,12 @@ public:
 
 private:
     Options opt;
+    UINT width = kLabWidth, height = kLabHeight;
+    WindowCapture capture;
+    MotionEstimator estimator;
+    size_t motionChecked = 0, motionWrong = 0;
+    int64_t busy = 0, slowest = 0, estimateTime = 0; // time per source in Window mode
+    uint64_t repeats = 0, timed = 0;
     ComPtr<IDXGIFactory6> factory;
     ComPtr<IDXGIAdapter1> adapter;
     ComPtr<ID3D12Device> device;
@@ -178,7 +197,7 @@ private:
     ComPtr<IDXGISwapChain3> swapChain;
     ComPtr<ID3D12DescriptorHeap> rtvHeap, dsvHeap, uavHeap, uavCpuHeap;
     ComPtr<ID3D12Resource> color, depth, motion, candidate, disable, disableUpload, disableReadback;
-    ComPtr<ID3D12Resource> colorReadback, candidateReadback, viewerReadback;
+    ComPtr<ID3D12Resource> colorReadback, candidateReadback, viewerReadback, motionReadback;
     HANDLE fenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     UINT64 fenceValue = 0;
     std::string manifest;
@@ -199,6 +218,10 @@ private:
         ++*static_cast<std::atomic<size_t>*>(count);
         fprintf(stderr, "D3D12: %s\n", text);
     }
+
+    bool windowMode() const { return opt.mode == Mode::Window; }
+    bool estimating() const { return opt.estimate || windowMode(); }
+    UINT pitch() const { return (width * 4 + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1); }
 
     // ---- Device and capability
 
@@ -246,6 +269,7 @@ private:
                  desc.Description, desc.VendorId, desc.DeviceId, HIWORD(driver.HighPart), LOWORD(driver.HighPart),
                  HIWORD(driver.LowPart), LOWORD(driver.LowPart), hags ? "enabled" : "disabled or not reported");
         manifest = line;
+        if (estimating()) manifest += "Motion: estimated from pictures. Depth: flat\n";
         manifest += opt.synthetic ? "Generator: SYNTHETIC, not DLSS\n" : "Generator: DLSS Frame Generation\n";
 
         Capability cap;
@@ -279,7 +303,7 @@ private:
 
     ComPtr<ID3D12Resource> texture(DXGI_FORMAT format, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state) {
         D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_DEFAULT};
-        D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, kWidth, kHeight, 1, 1, format, {1, 0},
+        D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, width, height, 1, 1, format, {1, 0},
                                  D3D12_TEXTURE_LAYOUT_UNKNOWN, flags};
         ComPtr<ID3D12Resource> r;
         check(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(&r)), "Texture");
@@ -309,9 +333,20 @@ private:
         return h;
     }
 
+    void openCapture() {
+        try { capture.open(opt.target, adapter.Get(), device.Get()); }
+        catch (const winrt::hresult_error& e) { fatal("This window cannot be captured", e.code()); }
+        const RECT r = capture.picture();
+        if (r.right - r.left < 256 || r.bottom - r.top < 256) fatal("The window's picture is smaller than 256x256 or minimized", E_INVALIDARG);
+        width = UINT(r.right - r.left);
+        height = UINT(r.bottom - r.top);
+        printf("Capturing %ux%u\n", width, height);
+    }
+
     void createResources() {
-        color = texture(kColorFormat, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, kShaderRead);
-        motion = texture(DXGI_FORMAT_R32G32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, kShaderRead);
+        const auto drawnAndComputed = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        color = texture(kColorFormat, drawnAndComputed, kShaderRead);
+        motion = texture(DXGI_FORMAT_R32G32_FLOAT, drawnAndComputed, kShaderRead);
         depth = texture(DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, kShaderRead);
         candidate = texture(kColorFormat, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, kCopySource);
         disable = buffer(D3D12_HEAP_TYPE_DEFAULT, 4, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
@@ -336,9 +371,19 @@ private:
         device->CreateUnorderedAccessView(candidate.Get(), nullptr, nullptr, uavHeap->GetCPUDescriptorHandleForHeapStart());
         device->CreateUnorderedAccessView(candidate.Get(), nullptr, nullptr, uavCpuHeap->GetCPUDescriptorHandleForHeapStart());
 
+        if (estimating()) {
+            check(estimator.create(device.Get(), width, height), "Motion estimator");
+            beginList(); // flat depth, never changed again
+            auto in = transition(depth.Get(), kShaderRead, D3D12_RESOURCE_STATE_DEPTH_WRITE), out = transition(depth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, kShaderRead);
+            list->ResourceBarrier(1, &in);
+            list->ClearDepthStencilView(dsvHeap->GetCPUDescriptorHandleForHeapStart(), D3D12_CLEAR_FLAG_DEPTH, clipDepth(kObjectZ), 0, 0, nullptr);
+            list->ResourceBarrier(1, &out);
+            submit();
+        }
         if (opt.verify) {
+            motionReadback = buffer(D3D12_HEAP_TYPE_READBACK, kLabWidth * 8, kCopyDest);
             for (ComPtr<ID3D12Resource>& r : {std::ref(colorReadback), std::ref(candidateReadback), std::ref(viewerReadback)})
-                r = buffer(D3D12_HEAP_TYPE_READBACK, kImageBytes, kCopyDest);
+                r = buffer(D3D12_HEAP_TYPE_READBACK, UINT64(pitch()) * height, kCopyDest);
         }
     }
 
@@ -373,14 +418,23 @@ private:
         from->Unmap(0, &none);
     }
 
+    void readImage(ID3D12Resource* from, std::vector<uint8_t>& to) { // drops the row padding
+        std::vector<uint8_t> rows(size_t(pitch()) * height);
+        read(from, rows.data(), rows.size());
+        to.resize(size_t(width) * 4 * height);
+        for (UINT y = 0; y < height; ++y) memcpy(&to[size_t(y) * width * 4], &rows[size_t(y) * pitch()], size_t(width) * 4);
+    }
+
     void copyImage(ID3D12Resource* from, ID3D12Resource* to) {
         D3D12_TEXTURE_COPY_LOCATION dst{to, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, {}};
-        dst.PlacedFootprint.Footprint = {kColorFormat, kWidth, kHeight, 1, kPitch};
+        dst.PlacedFootprint.Footprint = {kColorFormat, width, height, 1, pitch()};
         D3D12_TEXTURE_COPY_LOCATION src{from, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}};
         list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
     }
 
     // ---- Scene. Axis-aligned flat geometry, so rectangle clears produce color, depth and motion.
+
+    static float clipDepth(float z) { return kFar / (kFar - kNear) * (1 - kNear / z); }
 
     static D3D12_RECT objectRect(int x) { return {x, kObjectY, x + kObjectSize, kObjectY + kObjectSize}; }
 
@@ -396,14 +450,16 @@ private:
         const auto& tones = palettes[scene & 1];
         list->ClearRenderTargetView(target, tones[0], 0, nullptr);
         std::vector<D3D12_RECT> rects;
-        for (int ty = 0; ty < int(kHeight); ty += 120)
-            for (int tx = (ty / 120 % 2) * 120; tx < int(kWidth); tx += 240) rects.push_back({tx, ty, tx + 120, ty + 120});
+        for (int ty = 0; ty < int(height); ty += 120)
+            for (int tx = (ty / 120 % 2) * 120; tx < int(width); tx += 240) rects.push_back({tx, ty, tx + 120, ty + 120});
         clearRects(target, tones[1], rects);
         const float white[4] = {1, 1, 1, 1}, orange[4] = {1, 0.5f, 0, 1};
         const D3D12_RECT object = objectRect(x);
         list->ClearRenderTargetView(target, white, 1, &object);
         rects.clear();
-        for (int s = 30; s < kObjectSize; s += 60) rects.push_back({x + s, kObjectY, x + s + 30, kObjectY + kObjectSize});
+        // Uneven, so that a step cannot line one stripe up with another and look like no motion.
+        for (const auto& s : {std::pair(15, 40), {75, 90}, {130, 180}, {205, 225}, {260, 285}})
+            rects.push_back({x + s.first, kObjectY, x + s.second, kObjectY + kObjectSize});
         clearRects(target, orange, rects);
     }
 
@@ -411,16 +467,26 @@ private:
         const auto depthWrite = D3D12_RESOURCE_STATE_DEPTH_WRITE;
         D3D12_RESOURCE_BARRIER in[] = {transition(color.Get(), kShaderRead, kTarget), transition(motion.Get(), kShaderRead, kTarget),
                                        transition(depth.Get(), kShaderRead, depthWrite)};
+        if (estimating()) {
+            list->ResourceBarrier(1, in);
+            drawColor(rtv(0), objectX);
+            D3D12_RESOURCE_BARRIER toEstimate[] = {transition(color.Get(), kTarget, kShaderRead), transition(motion.Get(), kShaderRead, kUav)};
+            list->ResourceBarrier(2, toEstimate);
+            estimator.record(list.Get(), color.Get(), 0, 0, nullptr, motion.Get());
+            auto done = transition(motion.Get(), kUav, kShaderRead);
+            list->ResourceBarrier(1, &done);
+            estimator.accept();
+            return;
+        }
         list->ResourceBarrier(3, in);
         drawColor(rtv(0), objectX);
         const D3D12_RECT object = objectRect(objectX);
         const float still[4]{}, moving[4] = {-float(kStep), 0, 0, 0}; // current to previous, pixels
         list->ClearRenderTargetView(rtv(1), still, 0, nullptr);
         if (!reset) list->ClearRenderTargetView(rtv(1), moving, 1, &object);
-        auto ndc = [](float z) { return kFar / (kFar - kNear) * (1 - kNear / z); };
         const auto dsv = dsvHeap->GetCPUDescriptorHandleForHeapStart();
-        list->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, ndc(kBackgroundZ), 0, 0, nullptr);
-        list->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, ndc(kObjectZ), 0, 1, &object);
+        list->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, clipDepth(kBackgroundZ), 0, 0, nullptr);
+        list->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, clipDepth(kObjectZ), 0, 1, &object);
         D3D12_RESOURCE_BARRIER out[] = {transition(color.Get(), kTarget, kShaderRead), transition(motion.Get(), kTarget, kShaderRead),
                                         transition(depth.Get(), depthWrite, kShaderRead)};
         list->ResourceBarrier(3, out);
@@ -451,9 +517,9 @@ private:
         return true;
     }
 
-    static Camera camera() {
+    Camera camera() const {
         using namespace DirectX;
-        Camera c{{}, {}, kNear, kFar, XM_PIDIV4, float(kWidth) / kHeight};
+        Camera c{{}, {}, kNear, kFar, XM_PIDIV4, float(width) / float(height)};
         const XMMATRIX m = XMMatrixPerspectiveFovLH(c.fov, c.aspect, c.nearZ, c.farZ);
         XMStoreFloat4x4(&c.viewToClip, m);
         XMStoreFloat4x4(&c.clipToView, XMMatrixInverse(nullptr, m));
@@ -462,7 +528,7 @@ private:
 
     policy::Result generate(const policy::Batch& batch) {
         beginList();
-        drawScene(batch.reset);
+        if (!windowMode()) drawScene(batch.reset); // a captured picture is already in place
 
         // An unwritten status must read as "disabled" and an unwritten image must not look valid.
         auto toCopy = transition(disable.Get(), D3D12_RESOURCE_STATE_COMMON, kCopyDest);
@@ -481,7 +547,7 @@ private:
         policy::Result result{batch.source, batch.epoch, batch.serial, 1};
         if (opt.synthetic) result.evaluated = synthesize(batch.reset);
         else {
-            static const Camera cam = camera();
+            const Camera cam = camera();
             result.evaluated = dlss::evaluate(list.Get(), {color.Get(), depth.Get(), motion.Get(), candidate.Get(), disable.Get(),
                                                            kMode - 1, 1, batch.reset}, cam);
         }
@@ -495,6 +561,7 @@ private:
             copyImage(color.Get(), colorReadback.Get());
             list->ResourceBarrier(1, &b);
             copyImage(candidate.Get(), candidateReadback.Get());
+            if (opt.estimate) copyMotionRow();
         }
         if (!opt.synthetic) mark(Marker::SubmitStart);
         submit(); // ends the process on timeout or device loss
@@ -504,12 +571,35 @@ private:
         result.read = true;
         if (opt.verify) {
             std::swap(previousColor, currentColor);
-            currentColor.resize(kImageBytes);
-            candidateImage.resize(kImageBytes);
-            read(colorReadback.Get(), currentColor.data(), kImageBytes);
-            read(candidateReadback.Get(), candidateImage.data(), kImageBytes);
+            readImage(colorReadback.Get(), currentColor);
+            readImage(candidateReadback.Get(), candidateImage);
+            if (opt.estimate && !batch.reset) checkMotionRow();
         }
         return result;
+    }
+
+    // The row through the object's middle, where the true motion is known.
+    void copyMotionRow() {
+        auto in = transition(motion.Get(), kShaderRead, kCopySource), out = transition(motion.Get(), kCopySource, kShaderRead);
+        list->ResourceBarrier(1, &in);
+        D3D12_TEXTURE_COPY_LOCATION dst{motionReadback.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, {}};
+        dst.PlacedFootprint.Footprint = {DXGI_FORMAT_R32G32_FLOAT, kLabWidth, 1, 1, kLabWidth * 8};
+        const D3D12_TEXTURE_COPY_LOCATION src{motion.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}};
+        const UINT y = kObjectY + kObjectSize / 2;
+        const D3D12_BOX box{0, y, 0, kLabWidth, y + 1, 1};
+        list->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
+        list->ResourceBarrier(1, &out);
+    }
+
+    void checkMotionRow() {
+        std::vector<float> row(kLabWidth * 2);
+        read(motionReadback.Get(), row.data(), row.size() * sizeof(float));
+        for (int x = 0; x < int(kLabWidth); ++x) {
+            const bool object = x >= objectX && x < objectX + kObjectSize;
+            if (!object && x >= objectX - kStep && x < objectX) continue; // just uncovered, no true match exists
+            ++motionChecked;
+            motionWrong += std::hypot(row[x * 2] + (object ? kStep : 0), row[x * 2 + 1]) > 1;
+        }
     }
 
     void mark(Marker m) {
@@ -525,18 +615,21 @@ private:
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
         wc.lpszClassName = L"FrameDegenViewer";
         if (!RegisterClassW(&wc)) fatal("RegisterClass", HRESULT_FROM_WIN32(GetLastError()));
-        const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-        RECT r{0, 0, kWidth, kHeight};
+        // Window mode lies over the game: never activated, and mouse input goes through to the game.
+        const DWORD style = windowMode() ? WS_POPUP : WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+        const DWORD overlay = WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+        RECT r{0, 0, LONG(width), LONG(height)};
         AdjustWindowRect(&r, style, FALSE);
-        g_window = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, wc.lpszClassName,
+        g_window = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | (windowMode() ? overlay : 0), wc.lpszClassName,
                                    opt.synthetic ? L"Frame Degen - SYNTHETIC TEST, NOT DLSS" : L"Frame Degen",
                                    style, 0, 0, r.right - r.left, r.bottom - r.top, nullptr, nullptr, wc.hInstance, nullptr);
         if (!g_window) fatal("CreateWindow", HRESULT_FROM_WIN32(GetLastError()));
+        if (windowMode() && !SetLayeredWindowAttributes(g_window, 0, 255, LWA_ALPHA)) fatal("Overlay window", HRESULT_FROM_WIN32(GetLastError()));
         cloak(true);
 
         DXGI_SWAP_CHAIN_DESC1 desc{};
-        desc.Width = kWidth;
-        desc.Height = kHeight;
+        desc.Width = width;
+        desc.Height = height;
         desc.Format = kColorFormat;
         desc.SampleDesc.Count = 1;
         desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
@@ -576,16 +669,15 @@ private:
         list->ResourceBarrier(1, &out);
         submit();
         if (sample) {
-            viewerImage.resize(kImageBytes);
-            read(viewerReadback.Get(), viewerImage.data(), kImageBytes);
+            readImage(viewerReadback.Get(), viewerImage);
             sample->index = 1;
             sample->matchesCandidate = viewerImage == candidateImage;
             sample->matchesPrevious = viewerImage == previousColor;
             sample->matchesCurrent = viewerImage == currentColor;
-            sample->center = objectCenter(viewerImage);
+            sample->center = objectCenter(viewerImage, width);
         }
         if (!opt.synthetic) mark(Marker::PresentStart);
-        if (!revealed && opt.windowed()) ShowWindow(g_window, IsWindowVisible(g_window) ? SW_SHOWNA : SW_SHOW); // still cloaked
+        if (!revealed && opt.windowed()) ShowWindow(g_window, windowMode() || IsWindowVisible(g_window) ? SW_SHOWNA : SW_SHOW); // still cloaked
         const HRESULT hr = swapChain->Present(1, 0);
         check(hr, "Present");
         if (!opt.synthetic) mark(Marker::PresentEnd);
@@ -623,6 +715,7 @@ private:
     void pump() {
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_HOTKEY) onKey(msg.wParam == kQuitKey ? 'q' : g_controls.on ? '0' : '2');
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -664,7 +757,88 @@ private:
         if (cut) { objectX = kStartX; ++scene; }
         else objectX += kStep;
         if (!opt.synthetic) mark(Marker::SimulationEnd);
+        finishSource(cut);
+    }
 
+    // ---- Window mode
+
+    void captureLoop() {
+        g_controls.automated = opt.verify != 0;
+        g_controls.overlay = true;
+        if (!opt.verify && !(RegisterHotKey(nullptr, kToggleKey, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_F9) &&
+                             RegisterHotKey(nullptr, kQuitKey, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_F10)))
+            puts("Another program uses Ctrl+Alt+F9 or Ctrl+Alt+F10. Use the console keys.");
+        LARGE_INTEGER hz;
+        QueryPerformanceFrequency(&hz);
+        int64_t last = now();
+        bool rest = true;
+        while (!g_controls.quit && (!opt.verify || source < opt.verify)) {
+            if (rest && !dlss::sleep()) fatal("Reflex sleep failed", E_FAIL); // once per source
+            rest = false;
+            WindowCapture::Status status = WindowCapture::Status::None;
+            try { status = capture.acquire(50, queue.Get()); }
+            catch (const winrt::hresult_error& e) { fatal("Capture failed", e.code()); }
+            const int64_t arrived = now();
+            pump();
+            // shortcut: a new size needs new resources, so the user starts again. Recreate them if games resize often.
+            if (status == WindowCapture::Status::Resized) { puts("The game window changed size. Start again to continue."); break; }
+            if (status == WindowCapture::Status::Closed) { puts("The game window closed."); break; }
+            if (opt.verify && arrived - last > hz.QuadPart * kCaptureTimeoutMs / 1000) fatal("No new pictures from the window", E_FAIL);
+            const bool front = opt.verify || GetForegroundWindow() == opt.target;
+            if (!front || !g_controls.on || g_controls.surfaceLost) { // the game's own window shows instead
+                hide();
+                history.invalidate();
+                g_controls.surfaceLost = false;
+            }
+            if (!front || !g_controls.on || g_controls.paused) { history.invalidate(); continue; }
+            follow();
+            if (status != WindowCapture::Status::Frame) continue;
+
+            const MotionStats stats = analyze();
+            const int64_t analyzed = now();
+            if (stats.repeated() && source) { ++repeats; continue; }
+            estimator.accept();
+            // After a long gap the two pictures are no longer neighbours.
+            const bool cut = !source || g_controls.cut || stats.cut() || arrived - last > hz.QuadPart / 4;
+            g_controls.cut = false;
+            last = arrived;
+            rest = true;
+            ++source;
+            mark(Marker::SimulationStart);
+            mark(Marker::Input);
+            mark(Marker::SimulationEnd);
+            finishSource(cut);
+            const int64_t spent = now() - arrived;
+            if (source > 10) { busy += spent; estimateTime += analyzed - arrived; slowest = std::max(slowest, spent); ++timed; } // the first ones warm up
+        }
+    }
+
+    // Keep the viewer over the game's picture.
+    void follow() {
+        if (opt.verify) return;
+        POINT at{};
+        RECT mine{};
+        if (!ClientToScreen(opt.target, &at) || !GetWindowRect(g_window, &mine)) return;
+        if (at.x != mine.left || at.y != mine.top) SetWindowPos(g_window, HWND_TOPMOST, at.x, at.y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+
+    MotionStats analyze() {
+        beginList();
+        D3D12_RESOURCE_BARRIER in[] = {transition(color.Get(), kShaderRead, kUav), transition(motion.Get(), kShaderRead, kUav)};
+        list->ResourceBarrier(2, in);
+        const RECT r = capture.picture();
+        estimator.record(list.Get(), capture.texture(), UINT(r.left), UINT(r.top), color.Get(), motion.Get());
+        D3D12_RESOURCE_BARRIER out[] = {transition(color.Get(), kUav, kShaderRead), transition(motion.Get(), kUav, kShaderRead)};
+        list->ResourceBarrier(2, out);
+        submit();
+        MotionStats stats{};
+        check(estimator.stats(stats), "Motion statistics");
+        return stats;
+    }
+
+    // ---- One source frame, from either mode, to the viewer
+
+    void finishSource(bool cut) {
         const policy::Batch batch = history.begin(source, kMode, cut);
         const policy::Result result = generate(batch);
         const policy::Verdict verdict = history.finish(batch, {result});
@@ -672,6 +846,10 @@ private:
         verify::Sample sample{source, batch.epoch, kMode};
         sample.currentX = objectX + kObjectSize / 2.0;
         sample.previousX = sample.currentX - kStep;
+        if (windowMode() && opt.verify && source > 1) { // measured, since the capture may skip pictures
+            sample.previousX = objectCenter(previousColor, width);
+            sample.currentX = objectCenter(currentColor, width);
+        }
         const bool admit = verdict == policy::Verdict::Admit && history.current(batch) && !g_controls.surfaceLost;
         HRESULT hr = S_OK;
         if (admit) { hr = present(opt.verify ? &sample : nullptr); ++shown; }
@@ -695,7 +873,19 @@ private:
             double worst = 0;
             for (const verify::Sample& s : samples)
                 if (s.index) worst = std::max(worst, std::abs(s.center - (s.previousX + (s.currentX - s.previousX) * s.index / s.mode)));
-            printf("Largest distance from the expected position: %.1f px of a %d px step\n", worst, kStep);
+            printf("Largest distance from the expected position: %.1f px\n", worst);
+            if (opt.verify > 20 && shown < opt.verify / 2) { ++faults; puts("FAULT fewer than half of the sources gave an image"); }
+        }
+        if (motionChecked) {
+            const double wrong = 100.0 * double(motionWrong) / double(motionChecked);
+            printf("Estimated motion more than 1 px off: %.2f%% of %zu pixels\n", wrong, motionChecked);
+            if (wrong > 5) { ++faults; puts("FAULT motion estimate too inaccurate"); }
+        }
+        if (timed) {
+            LARGE_INTEGER hz;
+            QueryPerformanceFrequency(&hz);
+            printf("Repeated pictures skipped %llu. Motion estimate %.1f ms. From capture to Present returning: %.1f ms on average, %.1f ms at most\n",
+                   repeats, 1000.0 * double(estimateTime) / double(hz.QuadPart) / double(timed), 1000.0 * double(busy) / double(hz.QuadPart) / double(timed), 1000.0 * double(slowest) / double(hz.QuadPart));
         }
         if (opt.debug) {
             printf("D3D12 validation errors and warnings: %zu\n", validationErrors.load());
@@ -708,15 +898,85 @@ private:
     }
 };
 
+// ---- Mode and window selection
+
+struct WindowEntry { HWND window; std::wstring title; };
+
+std::vector<WindowEntry> openWindows() {
+    std::vector<WindowEntry> found;
+    EnumWindows([](HWND window, LPARAM out) -> BOOL {
+        DWORD process = 0, cloaked = 0;
+        GetWindowThreadProcessId(window, &process);
+        DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof cloaked);
+        wchar_t title[256];
+        if (!IsWindowVisible(window) || IsIconic(window) || cloaked || process == GetCurrentProcessId() || window == GetConsoleWindow() ||
+            GetWindowLongW(window, GWL_EXSTYLE) & WS_EX_TOOLWINDOW || !GetWindowTextW(window, title, int(std::size(title)))) return TRUE;
+        reinterpret_cast<std::vector<WindowEntry>*>(out)->push_back({window, title});
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&found));
+    return found;
+}
+
+void printWindows(const std::vector<WindowEntry>& windows) {
+    for (size_t i = 0; i < windows.size(); ++i)
+        printf("%3zu  0x%llX  %s\n", i + 1, reinterpret_cast<unsigned long long>(windows[i].window), winrt::to_string(windows[i].title).c_str());
+}
+
+// The handle from --list-windows, or part of a title that fits exactly one window.
+HWND findWindow(const std::wstring& name) {
+    if (name.starts_with(L"0x")) {
+        const HWND window = reinterpret_cast<HWND>(wcstoull(name.c_str(), nullptr, 16));
+        return IsWindow(window) ? window : nullptr;
+    }
+    std::vector<WindowEntry> matches;
+    for (const WindowEntry& w : openWindows())
+        if (FindStringOrdinal(FIND_FROMSTART, w.title.c_str(), -1, name.c_str(), -1, TRUE) >= 0) matches.push_back(w);
+    if (matches.size() == 1) return matches[0].window;
+    if (matches.size() > 1) { puts("Several windows match. Use more of the title or the handle."); printWindows(matches); }
+    return nullptr;
+}
+
+const char* kPlanned = "Injector mode is planned and does not exist yet. See docs/plan.md. Use Window mode instead.\n";
+
+bool chooseMode(Options& opt) {
+    for (;;) {
+        puts("Frame Degen\n  1  Window    capture a game window, estimate motion, show DLSS 2x images over it\n"
+             "  2  Injector  planned, not available\n  3  Lab       built-in test scene\nPress 1 or 3, or q to quit.");
+        const int key = _getch();
+        if (key == '1') { opt.mode = Mode::Window; return true; }
+        if (key == '2') { fputs(kPlanned, stdout); continue; }
+        if (key == '3') { opt.mode = Mode::Lab; return true; }
+        if (key == 'q' || key == 27 || key == 3 || key == EOF) return false;
+    }
+}
+
+bool chooseWindow(Options& opt) {
+    const std::vector<WindowEntry> windows = openWindows();
+    printWindows(windows);
+    fputs("Number of the game window: ", stdout);
+    char line[16]{};
+    if (!fgets(line, sizeof line, stdin)) return false;
+    const long n = strtol(line, nullptr, 10);
+    if (n < 1 || size_t(n) > windows.size()) return false;
+    opt.target = windows[size_t(n) - 1].window;
+    puts("Switch to the game. The viewer appears while the game is in front.");
+    return true;
+}
+
 const char* kUsage =
     "FrameDegen [options]\n"
-    "  (none)          DLSS 2x viewer. Requires a DLSS build and supported NVIDIA hardware.\n"
+    "  (none)          Ask for a mode.\n"
+    "  --mode MODE     window: capture a game window and show DLSS 2x images over it.\n"
+    "                  lab: built-in test scene. injector: planned, not available.\n"
+    "  --window NAME   Window to capture, by part of its title or by handle. Implies --mode window.\n"
+    "  --list-windows  Print the windows that can be chosen, then exit.\n"
     "  --capability    Print the adapter, driver and DLSS mode report, then exit.\n"
-    "  --synthetic     Test the viewer path with synthetic images and injected faults. Not DLSS.\n"
+    "  --synthetic     Lab only. Test the viewer path with synthetic images and injected faults. Not DLSS.\n"
+    "  --estimate      Lab only. Use estimated motion and flat depth, as Window mode does.\n"
     "  --warp          Use the software adapter.\n"
     "  --verify N      Run N source frames, compare pixels before Present, exit 1 on any fault.\n"
-    "                  Runs without showing a window.\n"
-    "  --show          Show the viewer window during --verify.\n"
+    "                  Runs without showing a window. In Window mode it needs the test window, see docs.\n"
+    "  --show          Lab only. Show the viewer window during --verify.\n"
     "  --trace FILE    Write a CSV line per source frame.\n"
     "  --debug-layer   Enable D3D12 validation and fail on its messages.\n";
 
@@ -724,10 +984,20 @@ bool parse(int argc, wchar_t** argv, Options& opt) {
     for (int i = 1; i < argc; ++i) {
         const std::wstring arg = argv[i];
         if (arg == L"--synthetic") opt.synthetic = true;
+        else if (arg == L"--estimate") opt.estimate = true;
         else if (arg == L"--warp") opt.warp = true;
         else if (arg == L"--debug-layer") opt.debug = true;
         else if (arg == L"--show") opt.show = true;
         else if (arg == L"--capability") opt.capability = true;
+        else if (arg == L"--list-windows") opt.listWindows = true;
+        else if (arg == L"--window" && i + 1 < argc) opt.targetName = argv[++i];
+        else if (arg == L"--mode" && i + 1 < argc) {
+            const std::wstring mode = argv[++i];
+            if (mode == L"lab") opt.mode = Mode::Lab;
+            else if (mode == L"window") opt.mode = Mode::Window;
+            else if (mode == L"injector") opt.mode = Mode::Injector;
+            else return false;
+        }
         else if (arg == L"--trace" && i + 1 < argc) opt.trace = argv[++i];
         else if (arg == L"--verify" && i + 1 < argc) {
             wchar_t* end = nullptr;
@@ -736,7 +1006,10 @@ bool parse(int argc, wchar_t** argv, Options& opt) {
             opt.verify = uint64_t(n);
         } else return false;
     }
-    return true;
+    if (!opt.targetName.empty() && opt.mode == Mode::Unset) opt.mode = Mode::Window;
+    if (opt.mode == Mode::Unset && (opt.synthetic || opt.estimate || opt.verify || opt.capability || opt.show)) opt.mode = Mode::Lab;
+    if (opt.mode == Mode::Window && (opt.synthetic || opt.estimate || opt.show || (opt.verify && opt.targetName.empty()))) return false;
+    return opt.mode == Mode::Window || opt.targetName.empty();
 }
 
 } // namespace
@@ -745,6 +1018,15 @@ int wmain(int argc, wchar_t** argv) {
     Options opt;
     if (!parse(argc, argv, opt)) { fputs(kUsage, stderr); return 64; }
     setvbuf(stdout, nullptr, _IONBF, 0); // keep the report when a driver or runtime crashes the process
+    SetConsoleOutputCP(CP_UTF8);         // window titles
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    winrt::init_apartment();
+    if (opt.listWindows) { printWindows(openWindows()); return 0; }
+    if (opt.mode == Mode::Unset && !chooseMode(opt)) return 0;
+    if (opt.mode == Mode::Injector) { fputs(kPlanned, stderr); return 2; }
+    if (opt.mode == Mode::Window && !opt.capability) {
+        if (opt.targetName.empty()) { if (!chooseWindow(opt)) { fputs("No window chosen.\n", stderr); return 64; } }
+        else if (!(opt.target = findWindow(opt.targetName))) { fputs("No single window matches. Try --list-windows.\n", stderr); return 64; }
+    }
     return App(opt).run();
 }

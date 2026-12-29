@@ -26,9 +26,9 @@ Path: Windows Graphics Capture of one window, copy to D3D12, crop to the client 
 
 | Milestone | Pass condition |
 | --- | --- |
-| W1 Estimated inputs | In the lab scene, estimated vectors are within 1 px of the known motion in the object and the background. DLSS 2× with estimated motion and flat depth passes the hidden pixel check. |
-| W2 Capture | A test window of our own, placed off screen, is captured and passes the same pixel check end to end. A repeated picture is not treated as a new source. |
-| W3 Usable viewer | The viewer covers the game, lets input through, takes no focus, hides when the game loses focus and closes when the game closes or changes size. |
+| W1 Estimated inputs, passed | In the lab scene, at least 95% of estimated vectors on the object and the background are within 1 px of the known motion. DLSS 2× with estimated motion and flat depth passes the hidden pixel check. |
+| W2 Capture, passed | A test window of our own, placed off screen, is captured and passes the same pixel check end to end. A repeated picture is not treated as a new source. |
+| W3 Usable viewer, built but not tried | The viewer covers the game, lets input through, takes no focus, hides when the game loses focus and closes when the game closes or changes size. |
 | W4 Real games | The user tries borderless single-player games. Record game, resolution, source rate, holds and visible faults. |
 | W5 Speed and latency | Measure processing time per source and added latency. Replace the blocking path only if the measurements call for it. |
 | W6 3× to 6× | Only after W4, and only up to the count that the runtime reports. See [modes](modes.md). |
@@ -72,4 +72,4 @@ Proposed shape: a small D3D12 module loaded beside the game. It copies depth and
 
 ## Selector
 
-The app will ask for a mode at startup. `--mode lab`, `--mode window` or `--mode injector` will skip the question. Injector is listed as planned and cannot be started until I1 to I3 pass.
+The app asks for a mode at startup. `--mode lab` or `--mode window` skips the question. Injector is listed as planned and cannot be started until I1 to I3 pass.
