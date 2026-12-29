@@ -25,6 +25,39 @@ The promise concerns **which frames are shown**. DLSS can reuse pixels, reconstr
 
 Include **2×, 3×, 4×, 5× and 6×**. Each label uses the conventional DLSS multiplier. After excluding the rendered endpoint these yield up to **1, 2, 3, 4 and 5** intermediate images per pair respectively. Show unavailable options disabled with the actual capability or validation reason. See [mode selection and pacing](modes.md). Prove 2× first, then complete every supported multiplier before declaring the DLSS work done.
 
+## Build and run
+
+Needs Windows 11 x64, Visual Studio 2022 with the C++ workload, a Windows 11 SDK and CMake 3.21+. Run from the repository root.
+
+```powershell
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake --build build --config Release
+ctest --test-dir build -C Release --output-on-failure
+```
+
+That build contains no DLSS. It runs the admission tests and exercises the viewer path with **synthetic images, which are not DLSS output**. Tests never show a window.
+
+For DLSS, obtain [DLSS SDK v310.9.16](https://github.com/NVIDIA/DLSS/releases/tag/v310.9.16) and [NVAPI at 51e5aae](https://github.com/NVIDIA/nvapi/tree/51e5aae4bc40c3ccd3fb7d4dfd94256e7bfc496e) yourself, keep both outside this repository and configure a Release build. `NGX_RUNTIME` selects the `dev` or `rel` DLL copied beside the executable.
+
+```powershell
+cmake -S . -B build-dlss -G "Visual Studio 17 2022" -A x64 -DNGX_SDK_DIR=C:/sdk/DLSS -DNVAPI_DIR=C:/sdk/nvapi -DNGX_RUNTIME=dev
+cmake --build build-dlss --config Release
+build-dlss/Release/FrameUngen.exe --capability
+build-dlss/Release/FrameUngen.exe --verify 600 --trace trace.csv
+```
+
+| Command | Purpose |
+| --- | --- |
+| `FrameUngen.exe` | DLSS 2× viewer window. Exits with code 2 and the reason when any requirement fails. |
+| `--capability` | Adapter, driver, HAGS, Reflex, NGX and mode report. |
+| `--synthetic` | Viewer with synthetic images, cuts and injected faults. Add `--warp` for the software adapter. |
+| `--verify N` | Run N source frames without a window and compare pixels just before Present. Exits with code 1 on a fault. Add `--show` to see it. |
+| `--trace FILE`, `--debug-layer` | CSV line per source frame. D3D12 validation, which needs the Graphics Tools feature. |
+
+Keys in the viewer or its console are `0` Off, `2` 2×, `p` pause, `c` forced cut and `q` quit.
+
+**Status** — 2× only. 3× to 6× stay disabled until 2× passes [validation](validation.md) on NVIDIA hardware. The policy tests already cover all five. No DLSS image has been generated yet.
+
 ## Feasibility by target
 
 | Target | Decision | Reason |

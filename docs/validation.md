@@ -1,6 +1,6 @@
 # Proving that only interpolated game frames reach viewers
 
-This is a test plan. No runs have been performed. A passing result requires both **zero leaked endpoints** and **observable, correctly ordered intermediate motion**. Being unable to classify a frame blocks a pass.
+This is a test plan. Only the [policy tests and the synthetic viewer run](README.md#build-and-run) exist so far. No DLSS run has been performed. A passing result requires both **zero leaked endpoints** and **observable, correctly ordered intermediate motion**. Being unable to classify a frame blocks a pass.
 
 ## Define the evidence
 
