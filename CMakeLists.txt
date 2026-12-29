@@ -40,5 +40,5 @@ enable_testing()
 add_executable(policy_test tests/policy_test.cpp)
 target_include_directories(policy_test PRIVATE src)
 add_test(NAME policy COMMAND policy_test)
-# WARP makes this independent of the GPU. The viewer window opens for about four seconds.
+# WARP makes this independent of the GPU. No window is shown.
 add_test(NAME viewer COMMAND FrameUngen --synthetic --warp --verify 240 --trace viewer-trace.csv)

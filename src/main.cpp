@@ -35,9 +35,10 @@ constexpr DWORD kGpuTimeoutMs = 5000;
 constexpr float kNear = 0.1f, kFar = 100, kObjectZ = 10, kBackgroundZ = 50;
 
 struct Options {
-    bool synthetic = false, warp = false, debug = false, capability = false;
+    bool synthetic = false, warp = false, debug = false, capability = false, show = false;
     uint64_t verify = 0;
     std::wstring trace;
+    bool windowed() const { return !verify || show; } // automated runs never put a window on screen
 };
 
 // The GPU may still own resources after a failure, so nothing is released: the process just ends.
@@ -549,7 +550,7 @@ private:
 
     void hide() {
         if (!revealed) return;
-        cloak(true);
+        if (opt.windowed()) cloak(true);
         revealed = false;
     }
 
@@ -578,15 +579,15 @@ private:
             sample->center = objectCenter(viewerImage);
         }
         if (!opt.synthetic) mark(Marker::PresentStart);
-        if (!revealed) ShowWindow(g_window, IsWindowVisible(g_window) ? SW_SHOWNA : SW_SHOW); // still cloaked
+        if (!revealed && opt.windowed()) ShowWindow(g_window, IsWindowVisible(g_window) ? SW_SHOWNA : SW_SHOW); // still cloaked
         const HRESULT hr = swapChain->Present(1, 0);
         check(hr, "Present");
         if (!opt.synthetic) mark(Marker::PresentEnd);
-        if (!revealed) {
+        if (!revealed && opt.windowed()) {
             check(DwmFlush(), "DwmFlush");
             cloak(false);
-            revealed = true;
         }
+        revealed = true;
         return hr;
     }
 
@@ -703,6 +704,8 @@ const char* kUsage =
     "  --synthetic     Test the viewer path with synthetic images and injected faults. Not DLSS.\n"
     "  --warp          Use the software adapter.\n"
     "  --verify N      Run N source frames, compare pixels before Present, exit 1 on any fault.\n"
+    "                  Runs without showing a window.\n"
+    "  --show          Show the viewer window during --verify.\n"
     "  --trace FILE    Write a CSV line per source frame.\n"
     "  --debug-layer   Enable D3D12 validation and fail on its messages.\n";
 
@@ -712,6 +715,7 @@ bool parse(int argc, wchar_t** argv, Options& opt) {
         if (arg == L"--synthetic") opt.synthetic = true;
         else if (arg == L"--warp") opt.warp = true;
         else if (arg == L"--debug-layer") opt.debug = true;
+        else if (arg == L"--show") opt.show = true;
         else if (arg == L"--capability") opt.capability = true;
         else if (arg == L"--trace" && i + 1 < argc) opt.trace = argv[++i];
         else if (arg == L"--verify" && i + 1 < argc) {
