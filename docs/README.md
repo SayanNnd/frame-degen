@@ -6,7 +6,7 @@ Frame Ungen aims to show only AI-generated intermediate frames from games. The f
 
 The game renders source frames offscreen and supplies color, depth, motion vectors and camera data to DLSS. A single presentation path controls the viewer’s swap chain. The viewer opens on the first verified intermediate image. If generation skips a frame, the last verified image stays visible until the next one is ready. The viewer never selects the game’s color buffer.
 
-NVIDIA’s [DLSS-FG guide, printed pp. 21–24 and 102–103](https://github.com/NVIDIA/DLSS/blob/v310.9.16/doc/DLSS-FG%20Programming%20Guide.pdf) describes how direct NGX gives the host an interpolated texture, an optional real texture and a per-evaluation disable signal. **When interpolation is disabled, the interpolated texture contains a copy of the real frame.** Reading the signal is essential. Frame Ungen omits the rendered frames from NVIDIA’s usual alternating sequence. Hardware validation is pending.
+NVIDIA’s [DLSS-FG guide, printed pp. 21–24 and 102–103](https://github.com/NVIDIA/DLSS/blob/v310.9.16/doc/DLSS-FG%20Programming%20Guide.pdf) describes how direct NGX gives the host an interpolated texture, an optional real texture and a per-evaluation disable signal. **When interpolation is disabled, the interpolated texture contains a copy of the real frame.** Reading the signal is essential. Frame Ungen omits the rendered frames from NVIDIA’s usual alternating sequence. See the status below for what has been tested on hardware.
 
 ## What people would see
 
@@ -72,7 +72,8 @@ Keys in the viewer or its console are `0` Off, `2` 2×, `p` pause, `c` forced cu
 | Small D3D12 renderer with source access | Build first | Direct NGX gives the application both output selection and a way to reject copies. |
 | Game with engine source or a supported rendering plugin | Next | Must access pre-present color, depth, motion, camera history, scene resets and the final presentation path. See [game integration](integration.md#moving-into-a-game). |
 | Game that already uses Streamline | Test separately | A matching flag exists. [Report #140](https://github.com/NVIDIA-RTX/Streamline/issues/140) says it was ignored on 2.14.16. No strict fallback guarantee found. |
-| Arbitrary installed game, screen capture or recorded video | No verified universal path | A desktop image lacks the required game buffers and authoritative per-image interpolation status. Dropping alternate presents can expose real frames. |
+| Installed game without source access | Two modes, see [the plan](plan.md) | Window mode captures the game and estimates motion. Injector mode would share the game’s own buffers. Other projects report that both work. Neither is verified here until our own tests pass. |
+| Another program’s generated output, or recorded video | No | Without the per-image interpolation status, dropping alternate frames can expose real ones. |
 | AMD FSR | Later | [FSR integration](fsr.md) covers the generated-only option and fallback cases. Treat interpolation and machine learning as separate claims for each version. |
 
 ## Implementation roadmap
@@ -80,6 +81,7 @@ Keys in the viewer or its console are `0` Off, `2` 2×, `p` pause, `c` forced cu
 1. Follow the [DLSS design](dlss.md) and [integration requirements](integration.md). Target Windows x64, D3D12, one SDR window, fixed 1080p, one interpolated frame per pair. Keep the SDK external.
 2. Test hidden startup, frame admission and holding the last verified image with synthetic inputs. Then render a moving object offscreen, integrate NGX and record the disable byte on the first frame, steady motion and forced resets. On unsupported hardware, finish the policy tests and report the GPU portion blocked. Never label a mock result as DLSS.
 3. Run [the verification protocol](validation.md). Save the per-frame trace and a synchronized capture. Any original frame, fallback flash or failure to resume motion fails the test.
-4. After passing at 2×, implement the full [mode matrix](modes.md) and integrate one source-accessible game scene. Test each supported multiplier and live changes. Keep the Streamline flag test optional. Leave UI compositing, recording features and FSR for later. No generic injector, launcher, backend, cross-vendor abstraction or replacement ML model is needed.
+4. After passing at 2×, implement the full [mode matrix](modes.md) and integrate one source-accessible game scene. Test each supported multiplier and live changes. Keep the Streamline flag test optional. Leave UI compositing, recording features and FSR for later. No launcher, cross-vendor abstraction or replacement ML model is needed.
+5. Bring installed games in through [Window mode first and Injector mode later](plan.md). Each has its own milestones and pass conditions.
 
 **First milestone deliverable** — reproducible local build instructions, pinned SDK and driver details, capability report, passing safety tests and a short capture that demonstrates motion, a forced cut and recovery. Follow the [release checks](dlss.md#before-distribution) before packaging software.

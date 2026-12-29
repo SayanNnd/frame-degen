@@ -39,7 +39,7 @@ Compare FG off, normal FG and flag-on with identical camera motion. Record DLL v
 
 Suppose a normal sequence is G₁, R₁, G₂, R₂, G₃, R₃. If G₂ drops, odd positions become G₁, R₂, R₃. A simple parity filter leaks the next two originals. Variable generation counts, resets and display drops independently break the assumption. Filtering application calls to Present can discard the input the plugin needs before it generates anything. See [Streamline §§5, 6, 13][slguide].
 
-[Desktop Duplication](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/desktop-dup-api) supplies desktop images, update information and pointer data. It offers no game depth, motion field or NGX disable signal. Pixel similarity fails on static scenes. A video from an arbitrary game therefore does not establish provenance. An authorized game integration that exports the matching generated texture, validity and synchronization data could support a viewer. That is a per-game integration.
+[Desktop Duplication](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/desktop-dup-api) supplies desktop images, update information and pointer data. It offers no game depth, motion field or NGX disable signal. Pixel similarity fails on static scenes. A video from an arbitrary game therefore does not establish provenance. [Window mode](plan.md#window-mode) avoids this by capturing the source frames and running DLSS itself. An authorized game integration that exports the matching generated texture, validity and synchronization data could support a viewer. That is a per-game integration.
 
 ## Expected rate, spacing and cost
 

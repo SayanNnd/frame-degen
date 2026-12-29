@@ -108,7 +108,7 @@ Use Microsoft's [MiniEngine ModelViewer][mini] as a concrete source-access test 
 * [Display.cpp][display] can draw directly into the swap chain on multiple SDR branches, composite overlays and call Present. Route all final SDR scene work into private color before UI. Replace the final display write with the validated path. Disable the original HDR and debug paths in the prototype. Keep frame timing and input progressing when no candidate is shown.
 * Audit every code path that writes, resolves, clears, presents or replaces the viewer surface. Trace alt-tab, window creation, loading movies and crash recovery. Confirm there is exactly one final owner before enabling audience mode. Preserve [Microsoft's license](https://github.com/microsoft/DirectX-Graphics-Samples/blob/6cbc15a09be3cfda26a02791e9f9321ba5e62b4e/LICENSE) if adapting the sample.
 
-For another game, require a documented way to access these resources and replace final output, or a separate dedicated viewer fed by a supported renderer export. If only a color capture, game settings toggle or pre-FG overlay hook is available, label the title unsupported. Do not promise a universal mod.
+For another game, require a documented way to access these resources and replace final output, or a separate dedicated viewer fed by a supported renderer export. If neither is available, only the [planned Window and Injector modes](plan.md) apply, with their stated limits. Do not promise that every game works.
 
 [fg]: https://github.com/NVIDIA/DLSS/blob/v310.9.16/doc/DLSS-FG%20Programming%20Guide.pdf
 [ui]: https://github.com/NVIDIA/DLSS/blob/v310.9.16/doc/RTX%20UI%20Developer%20Guidelines.pdf
