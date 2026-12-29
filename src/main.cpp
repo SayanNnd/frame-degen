@@ -33,7 +33,8 @@ constexpr DXGI_FORMAT kColorFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
 constexpr int kSourceHz = 60, kStep = 60, kStartX = 150, kEndX = 1470, kObjectSize = 300, kObjectY = 390;
 constexpr int kToggleKey = 1, kQuitKey = 2;
 constexpr uint32_t kMode = 2; // docs/README.md: prove 2x before enabling the other multipliers
-constexpr DWORD kGpuTimeoutMs = 5000, kCaptureTimeoutMs = 5000;
+// The software adapter needs over 5 s for one motion estimate on a two-core CI runner.
+constexpr DWORD kGpuTimeoutMs = 5000, kSoftwareTimeoutMs = 60000, kCaptureTimeoutMs = 5000;
 constexpr float kNear = 0.1f, kFar = 100, kObjectZ = 10, kBackgroundZ = 50;
 
 enum class Mode { Unset, Lab, Window, Injector };
@@ -404,7 +405,7 @@ private:
     void drain() {
         check(queue->Signal(fence.Get(), ++fenceValue), "Signal");
         check(fence->SetEventOnCompletion(fenceValue, fenceEvent), "SetEventOnCompletion");
-        if (WaitForSingleObject(fenceEvent, kGpuTimeoutMs) != WAIT_OBJECT_0) fatal("GPU timeout", HRESULT_FROM_WIN32(WAIT_TIMEOUT));
+        if (WaitForSingleObject(fenceEvent, opt.warp ? kSoftwareTimeoutMs : kGpuTimeoutMs) != WAIT_OBJECT_0) fatal("GPU timeout", HRESULT_FROM_WIN32(WAIT_TIMEOUT));
         check(device->GetDeviceRemovedReason(), "Device removed");
         const UINT64 done = fence->GetCompletedValue();
         if (done == UINT64_MAX || done < fenceValue) fatal("Fence did not complete", E_FAIL);
