@@ -82,6 +82,19 @@ Keys in the Lab viewer or in the console are `0` Off, `2` 2×, `p` pause, `c` fo
 | Window mode, 3000 captured frames of our own 1280×800 test window | 2915 presented, 85 held, 333 repeated pictures skipped. Object within 6 px of the midpoint. 14.5 ms on average from capture to Present returning, 28.5 ms at most |
 | Not covered | The viewer displayed over another window, capture from a physical display, latency, `dev` and `rel` runtimes compared, RTX 40, any real game |
 
+## CI and releases
+
+[The workflow](../.github/workflows/windows.yml) builds the version without DLSS and runs the tests on the software adapter for every push to `main` and every pull request. It has no GPU and no NVIDIA SDK, so **a green run never means that DLSS was tested**. It does not compile the DLSS path either. Run the DLSS build and `ctest --test-dir build-dlss -C Release` on an RTX PC before a release.
+
+To make a release, push a version tag.
+
+```powershell
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+After the tests pass, the workflow creates a **draft** GitHub release with a zip and its SHA-256 checksum. Read it, then publish it by hand. The zip has no NVIDIA code, so only the Lab with synthetic images runs. Window mode needs a local DLSS build. Using the [SDK licence](https://github.com/NVIDIA/DLSS/blob/v310.9.16/LICENSE.txt) means accepting it, and it restricts cloud use and sets notice, trademark and distribution terms. The repository owner must settle those before a DLSS build runs in CI or is shared. See [before distribution](dlss.md#before-distribution).
+
 ## Feasibility by target
 
 | Target | Decision | Reason |
