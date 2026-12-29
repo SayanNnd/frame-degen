@@ -73,3 +73,21 @@ Proposed shape: a small D3D12 module loaded beside the game. It copies depth and
 ## Selector
 
 The app asks for a mode at startup. `--mode lab` or `--mode window` skips the question. Injector is listed as planned and cannot be started until I1 to I3 pass.
+
+## Next
+
+State on 30 December 2026. Window mode works at 2× in hidden tests with real DLSS, including restarts when the window changes. The viewer has never been seen over a real game.
+
+Remaining work, in this order:
+
+1. Run the [on-screen tests](testing.md), at least the quick set, and fix what fails.
+2. Add 3× to 6×. The test GPU reports support for all of them. Resume in `src/main.cpp`: `kMode`, `generate()`, `finishSource()` and `present()` handle one image per pair. Each index needs its own candidate, disable buffer and readback, and the images need even pacing. `src/policy.h` and `src/verify.h` already accept every multiplier. `src/dlss.cpp` takes the count and index. See [modes](modes.md).
+3. Start Injector mode with I1 above, against our own hidden D3D12 sample only. No code exists yet and the selector refuses it.
+4. Make a first release after the on-screen tests pass. Choose a licence first, the repository has none.
+
+Known issues:
+
+- HDR and exclusive fullscreen only give a message. These messages have not been triggered in a test.
+- Depth is flat and motion is estimated, so edges and the interface can smear.
+- `src/motion.h` uses one threshold for scene cuts, so dark cuts may pass.
+- CI does not compile or test the DLSS code.

@@ -57,7 +57,10 @@ float cost(int2 v) {
         sum += abs(block[i] - t1[clamp(corner + int2(i & 7, i >> 3) + v, 0, int2(size) - 1)].r);
     return sum / 64;
 }
+static bool started = false;
 void attempt(int2 v, inout float2 best, inout float lowest) {
+    if (started && (all(v == int2(guess)) || all(v == int2(best)))) return; // measured before, cannot win
+    started = true;
     // Prefer the neighbourhood's motion where the picture gives no reason to differ. Coarse levels also prefer
     // short vectors, because a repeated pattern or a plain bar fits in many places.
     const float c = cost(v) + 0.0004 * length(v - guess) + (wide ? kShort * origin.x * length(v) : 0);
@@ -125,11 +128,13 @@ RWByteAddressBuffer counters : register(u1);
     float here[9];
     int i;
     for (i = 0; i < 9; ++i) here[i] = t0[clamp(int2(id) + int2(i % 3, i / 3) - 1, 0, int2(size) - 1)].r;
+    const float2 own = t2[id / 4].xy;
     float2 best = 0;
     float lowest = 1e9, error = 0;
     [loop] for (int n = 0; n < 9; ++n) {
         const int2 step = int2(n % 3, n / 3) - 1;
         const float2 v = t2[clamp(int2(id / 4) + step, 0, grid - 1)].xy;
+        if (any(step != 0) && all(v == own)) continue; // costs more than the same vector in this cell
         float sum = 0, middle = 0;
         [loop] for (i = 0; i < 9; ++i) {
             const float2 at = (float2(id) + float2(i % 3, i / 3) - 0.5 + v) / size;

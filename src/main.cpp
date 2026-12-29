@@ -195,6 +195,7 @@ private:
     MotionEstimator estimator;
     size_t motionChecked = 0, motionWrong = 0;
     int64_t busy = 0, slowest = 0, estimateTime = 0; // time per source in Window mode
+    double checks = 0; // seconds spent on --verify comparisons, not needed in normal use
     uint64_t repeats = 0, timed = 0;
     ComPtr<IDXGIFactory6> factory;
     ComPtr<IDXGIAdapter1> adapter;
@@ -209,6 +210,7 @@ private:
     ComPtr<ID3D12Resource> colorReadback, candidateReadback, viewerReadback, motionReadback;
     HANDLE fenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     UINT64 fenceValue = 0;
+    bool presenting = false; // the last copy to the viewer may still run
     std::string manifest;
 
     // Stats meter. Everything here is measured, anything unknown stays empty and shows as n/a.
@@ -462,21 +464,24 @@ private:
         }
     }
 
-    // ---- Submission. Every submission is waited on, so one allocator and one slot are enough.
+    // ---- Submission. Each one finishes before the next is recorded, so one allocator and one slot are enough.
 
     void beginList() {
+        if (presenting) drain();
         check(allocator->Reset(), "Allocator reset");
         check(list->Reset(allocator.Get(), nullptr), "List reset");
     }
 
-    void submit() {
+    void submit() { execute(); drain(); }
+
+    void execute() {
         check(list->Close(), "Close");
         ID3D12CommandList* lists[] = {list.Get()};
         queue->ExecuteCommandLists(1, lists);
-        drain();
     }
 
     void drain() {
+        presenting = false;
         check(queue->Signal(fence.Get(), ++fenceValue), "Signal");
         check(fence->SetEventOnCompletion(fenceValue, fenceEvent), "SetEventOnCompletion");
         if (WaitForSingleObject(fenceEvent, opt.warp ? kSoftwareTimeoutMs : kGpuTimeoutMs) != WAIT_OBJECT_0) fatal("GPU timeout", HRESULT_FROM_WIN32(WAIT_TIMEOUT));
@@ -494,10 +499,12 @@ private:
     }
 
     void readImage(ID3D12Resource* from, std::vector<uint8_t>& to) { // drops the row padding
-        std::vector<uint8_t> rows(size_t(pitch()) * height);
-        read(from, rows.data(), rows.size());
+        void* rows = nullptr;
+        const D3D12_RANGE range{0, size_t(pitch()) * height}, none{};
+        check(from->Map(0, &range, &rows), "Map readback");
         to.resize(size_t(width) * 4 * height);
-        for (UINT y = 0; y < height; ++y) memcpy(&to[size_t(y) * width * 4], &rows[size_t(y) * pitch()], size_t(width) * 4);
+        for (UINT y = 0; y < height; ++y) memcpy(&to[size_t(y) * width * 4], static_cast<uint8_t*>(rows) + size_t(y) * pitch(), size_t(width) * 4);
+        from->Unmap(0, &none);
     }
 
     void copyImage(ID3D12Resource* from, ID3D12Resource* to) {
@@ -645,10 +652,12 @@ private:
         read(disableReadback.Get(), &result.disable, 1);
         result.read = true;
         if (opt.verify) {
+            const double checking = seconds();
             std::swap(previousColor, currentColor);
             readImage(colorReadback.Get(), currentColor);
             readImage(candidateReadback.Get(), candidateImage);
             if (opt.estimate && !batch.reset) checkMotionRow();
+            checks += seconds() - checking;
         }
         return result;
     }
@@ -815,6 +824,7 @@ private:
     // Shows the candidate, or again the image that was admitted last.
     HRESULT present(verify::Sample* sample, bool admitted = true) {
         const double before = seconds();
+        if (presenting) drain(); // the panel's upload buffer must be free
         const bool covered = g_controls.meter;
         if (covered) {
             if (before - panelTime >= 0.25 || !admitted) { panel.render(panelText(before)); panelTime = before; }
@@ -842,20 +852,24 @@ private:
         }
         auto out = transition(back.Get(), sample ? kCopySource : kCopyDest, D3D12_RESOURCE_STATE_PRESENT);
         list->ResourceBarrier(1, &out);
-        submit();
-        if (sample) {
+        execute(); // the image was admitted from finished work, so only the display has to wait for this copy
+        presenting = true;
+        if (!opt.synthetic && admitted) mark(Marker::PresentStart);
+        if (!revealed && opt.windowed()) ShowWindow(g_window, windowMode() || IsWindowVisible(g_window) ? SW_SHOWNA : SW_SHOW); // still cloaked
+        const HRESULT hr = swapChain->Present(1, 0);
+        check(hr, "Present");
+        if (!opt.synthetic && admitted) mark(Marker::PresentEnd);
+        if (sample) { // copied by the same list that wrote the back buffer
+            const double checking = seconds();
+            drain();
             readImage(viewerReadback.Get(), viewerImage);
             sample->index = 1;
             sample->matchesCandidate = sameOutsidePanel(viewerImage, keptImage, covered) && (!covered || panelIntact(viewerImage));
             sample->matchesPrevious = sameOutsidePanel(viewerImage, previousColor, covered);
             sample->matchesCurrent = sameOutsidePanel(viewerImage, currentColor, covered);
             sample->center = objectCenter(viewerImage, width);
+            checks += seconds() - checking;
         }
-        if (!opt.synthetic && admitted) mark(Marker::PresentStart);
-        if (!revealed && opt.windowed()) ShowWindow(g_window, windowMode() || IsWindowVisible(g_window) ? SW_SHOWNA : SW_SHOW); // still cloaked
-        const HRESULT hr = swapChain->Present(1, 0);
-        check(hr, "Present");
-        if (!opt.synthetic && admitted) mark(Marker::PresentEnd);
         if (!revealed && opt.windowed()) {
             check(DwmFlush(), "DwmFlush");
             cloak(false);
@@ -1110,15 +1124,16 @@ private:
         if (timed) {
             LARGE_INTEGER hz;
             QueryPerformanceFrequency(&hz);
-            printf("Repeated pictures skipped %llu. Motion estimate %.1f ms. From capture to Present returning: %.1f ms on average, %.1f ms at most\n",
+            printf("Repeated pictures skipped %llu. Motion estimate %.1f ms. From capture to Present returning: %.1f ms on average, %.1f ms at most, pixel checks included\n",
                    repeats, 1000.0 * double(estimateTime) / double(hz.QuadPart) / double(timed), 1000.0 * double(busy) / double(hz.QuadPart) / double(timed), 1000.0 * double(slowest) / double(hz.QuadPart));
         }
+        if (opt.verify && source) printf("Pixel checks, only in this test: %.1f ms per source\n", checks * 1000 / double(source));
         if (opt.debug) {
             printf("D3D12 validation errors and warnings: %zu\n", validationErrors.load());
             faults += validationErrors;
         }
         if (opt.verify)
-            printf("%s: %s viewer path. Pixels were compared before Present, not on the display.\n", faults ? "FAIL" : "PASS",
+            printf("%s: %s viewer path. Pixels were copied before Present, not from the display.\n", faults ? "FAIL" : "PASS",
                    opt.synthetic ? "SYNTHETIC (not DLSS)" : "DLSS 2x");
         return faults ? 1 : 0;
     }
