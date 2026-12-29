@@ -4,18 +4,19 @@
 
 namespace dlss {
 Capability init(ID3D12Device*, const wchar_t*, bool) {
-    return {false, {}, {"DLSS: not in this build, configure with NGX_SDK_DIR and NVAPI_DIR"}};
+    return {false, {}, {"DLSS: not in this build, configure with NGX_SDK_DIR"}};
 }
 bool create(ID3D12GraphicsCommandList*, uint32_t, uint32_t, DXGI_FORMAT) { return false; }
 bool evaluate(ID3D12GraphicsCommandList*, const EvalInputs&, const Camera&) { return false; }
 bool sleep() { return false; }
+bool lowLatencyOn() { return false; }
 bool mark(Marker, uint64_t) { return false; }
 void shutdown() {}
 }
 
 #else
 
-#include <nvapi.h>
+#include "reflex.h"
 #include <nvsdk_ngx.h>
 #include <nvsdk_ngx_helpers_dlssg_d3d.h>
 #include <cfloat>
@@ -26,7 +27,7 @@ namespace {
 ID3D12Device* g_device;
 NVSDK_NGX_Parameter* g_params;
 NVSDK_NGX_Handle* g_feature;
-bool g_ngx, g_nvapi;
+bool g_ngx, g_reflex;
 
 std::string hex(const char* what, unsigned value) {
     char text[128];
@@ -35,22 +36,21 @@ std::string hex(const char* what, unsigned value) {
 }
 
 bool enableReflex(std::vector<std::string>& report) {
-    NvAPI_Status status = NvAPI_Initialize();
+    if (!reflex::load()) {
+        report.push_back("Reflex: no usable nvapi64.dll in System32");
+        return false;
+    }
+    int status = reflex::initialize();
     report.push_back(hex("NvAPI_Initialize", unsigned(status)));
-    if (status != NVAPI_OK) return false;
-    g_nvapi = true;
-    NV_SET_SLEEP_MODE_PARAMS mode{};
-    mode.version = NV_SET_SLEEP_MODE_PARAMS_VER;
-    mode.bLowLatencyMode = NV_TRUE;
-    status = NvAPI_D3D_SetSleepMode(g_device, &mode);
+    if (status) return false;
+    g_reflex = true;
+    auto mode = reflex::versioned<reflex::SleepMode>();
+    mode.lowLatency = 1;
+    status = reflex::setSleepMode(g_device, &mode);
     report.push_back(hex("Reflex SetSleepMode", unsigned(status)));
-    if (status != NVAPI_OK) return false;
-    NV_GET_SLEEP_STATUS_PARAMS current{};
-    current.version = NV_GET_SLEEP_STATUS_PARAMS_VER;
-    status = NvAPI_D3D_GetSleepStatus(g_device, &current);
-    report.push_back(hex("Reflex GetSleepStatus", unsigned(status)) +
-                     (current.bLowLatencyMode ? ", low latency on" : ", low latency off"));
-    return status == NVAPI_OK && current.bLowLatencyMode;
+    if (status) return false;
+    // The driver reports low latency as off until frames have been presented, see lowLatencyOn().
+    return true;
 }
 }
 
@@ -59,7 +59,7 @@ namespace dlss {
 Capability init(ID3D12Device* device, const wchar_t* dataPath, bool hags) {
     Capability cap;
     g_device = device;
-    bool reflex = enableReflex(cap.report);
+    const bool lowLatency = enableReflex(cap.report);
 
     NVSDK_NGX_Result r = NVSDK_NGX_D3D12_Init_with_ProjectID("6b0d5c1e-3f0a-4d0e-9a5e-0c7b1c5f2a94",
         NVSDK_NGX_ENGINE_TYPE_CUSTOM, "0.1", dataPath, device);
@@ -96,7 +96,7 @@ Capability init(ID3D12Device* device, const wchar_t* dataPath, bool hags) {
     }
     NVSDK_NGX_D3D12_DestroyParameters(caps);
 
-    if (usable && hags && reflex) {
+    if (usable && hags && lowLatency) {
         r = NVSDK_NGX_D3D12_AllocateParameters(&g_params);
         cap.report.push_back(hex("NGX AllocateParameters", unsigned(r)));
         cap.supported = NVSDK_NGX_SUCCEED(r) && g_params;
@@ -145,26 +145,30 @@ bool evaluate(ID3D12GraphicsCommandList* list, const EvalInputs& in, const Camer
     return NVSDK_NGX_SUCCEED(r);
 }
 
-bool sleep() { return NvAPI_D3D_Sleep(g_device) == NVAPI_OK; }
+bool sleep() { return !reflex::sleep(g_device); }
+
+bool lowLatencyOn() {
+    auto status = reflex::versioned<reflex::SleepStatus>();
+    return !reflex::getSleepStatus(g_device, &status) && status.lowLatency;
+}
 
 bool mark(Marker marker, uint64_t frame) {
-    static constexpr NV_LATENCY_MARKER_TYPE types[] = {SIMULATION_START, SIMULATION_END, RENDERSUBMIT_START,
-                                                       RENDERSUBMIT_END, PRESENT_START, PRESENT_END, INPUT_SAMPLE};
-    NV_LATENCY_MARKER_PARAMS p{};
-    p.version = NV_LATENCY_MARKER_PARAMS_VER;
-    p.frameID = frame;
-    p.markerType = types[int(marker)];
-    return NvAPI_D3D_SetLatencyMarker(g_device, &p) == NVAPI_OK;
+    static constexpr reflex::MarkerType types[] = {reflex::SimulationStart, reflex::SimulationEnd, reflex::SubmitStart, reflex::SubmitEnd,
+                                                   reflex::PresentStart, reflex::PresentEnd, reflex::InputSample};
+    auto p = reflex::versioned<reflex::LatencyMarker>();
+    p.frame = frame;
+    p.type = types[int(marker)];
+    return !reflex::setMarker(g_device, &p);
 }
 
 void shutdown() {
     if (g_feature) NVSDK_NGX_D3D12_ReleaseFeature(g_feature);
     if (g_params) NVSDK_NGX_D3D12_DestroyParameters(g_params);
     if (g_ngx) NVSDK_NGX_D3D12_Shutdown1(g_device);
-    if (g_nvapi) NvAPI_Unload();
+    if (g_reflex) reflex::unload();
     g_feature = nullptr;
     g_params = nullptr;
-    g_ngx = g_nvapi = false;
+    g_ngx = g_reflex = false;
 }
 
 }

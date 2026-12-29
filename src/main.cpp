@@ -384,6 +384,12 @@ private:
 
     static D3D12_RECT objectRect(int x) { return {x, kObjectY, x + kObjectSize, kObjectY + kObjectSize}; }
 
+    // NVIDIA driver 621.24 overruns its stack when one clear gets the whole checkerboard, so clear in small groups.
+    void clearRects(D3D12_CPU_DESCRIPTOR_HANDLE target, const float (&tone)[4], const std::vector<D3D12_RECT>& rects) {
+        for (size_t i = 0; i < rects.size(); i += 16)
+            list->ClearRenderTargetView(target, tone, UINT(std::min<size_t>(16, rects.size() - i)), &rects[i]);
+    }
+
     void drawColor(D3D12_CPU_DESCRIPTOR_HANDLE target, int x) {
         static const float palettes[2][2][4] = {{{0.05f, 0.10f, 0.30f, 1}, {0.10f, 0.20f, 0.40f, 1}},
                                                 {{0.05f, 0.25f, 0.10f, 1}, {0.15f, 0.35f, 0.15f, 1}}};
@@ -392,13 +398,13 @@ private:
         std::vector<D3D12_RECT> rects;
         for (int ty = 0; ty < int(kHeight); ty += 120)
             for (int tx = (ty / 120 % 2) * 120; tx < int(kWidth); tx += 240) rects.push_back({tx, ty, tx + 120, ty + 120});
-        list->ClearRenderTargetView(target, tones[1], UINT(rects.size()), rects.data());
+        clearRects(target, tones[1], rects);
         const float white[4] = {1, 1, 1, 1}, orange[4] = {1, 0.5f, 0, 1};
         const D3D12_RECT object = objectRect(x);
         list->ClearRenderTargetView(target, white, 1, &object);
         rects.clear();
         for (int s = 30; s < kObjectSize; s += 60) rects.push_back({x + s, kObjectY, x + s + 30, kObjectY + kObjectSize});
-        list->ClearRenderTargetView(target, orange, UINT(rects.size()), rects.data());
+        clearRects(target, orange, rects);
     }
 
     void drawScene(bool reset) {
@@ -588,6 +594,7 @@ private:
             cloak(false);
         }
         revealed = true;
+        if (!opt.synthetic && shown == 200 && !dlss::lowLatencyOn()) fatal("Reflex low latency did not engage", E_FAIL);
         return hr;
     }
 
@@ -685,6 +692,10 @@ private:
             const auto found = verify::analyze(samples, 7);
             faults = found.size();
             for (const std::string& f : found) printf("FAULT %s\n", f.c_str());
+            double worst = 0;
+            for (const verify::Sample& s : samples)
+                if (s.index) worst = std::max(worst, std::abs(s.center - (s.previousX + (s.currentX - s.previousX) * s.index / s.mode)));
+            printf("Largest distance from the expected position: %.1f px of a %d px step\n", worst, kStep);
         }
         if (opt.debug) {
             printf("D3D12 validation errors and warnings: %zu\n", validationErrors.load());
@@ -733,6 +744,7 @@ bool parse(int argc, wchar_t** argv, Options& opt) {
 int wmain(int argc, wchar_t** argv) {
     Options opt;
     if (!parse(argc, argv, opt)) { fputs(kUsage, stderr); return 64; }
+    setvbuf(stdout, nullptr, _IONBF, 0); // keep the report when a driver or runtime crashes the process
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     return App(opt).run();
 }

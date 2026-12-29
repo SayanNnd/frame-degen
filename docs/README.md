@@ -37,10 +37,10 @@ ctest --test-dir build -C Release --output-on-failure
 
 That build contains no DLSS. It runs the admission tests and exercises the viewer path with **synthetic images, which are not DLSS output**. Tests never show a window.
 
-For DLSS, obtain [DLSS SDK v310.9.16](https://github.com/NVIDIA/DLSS/releases/tag/v310.9.16) and [NVAPI at 51e5aae](https://github.com/NVIDIA/nvapi/tree/51e5aae4bc40c3ccd3fb7d4dfd94256e7bfc496e) yourself, keep both outside this repository and configure a Release build. `NGX_RUNTIME` selects the `dev` or `rel` DLL copied beside the executable.
+For DLSS, obtain [DLSS SDK v310.9.16](https://github.com/NVIDIA/DLSS/releases/tag/v310.9.16) yourself, keep it outside this repository and configure a Release build. Reflex comes from the installed NVIDIA driver, so no NVAPI download is needed. `NGX_RUNTIME` selects the `dev` or `rel` DLL copied beside the executable.
 
 ```powershell
-cmake -S . -B build-dlss -G "Visual Studio 17 2022" -A x64 -DNGX_SDK_DIR=C:/sdk/DLSS -DNVAPI_DIR=C:/sdk/nvapi -DNGX_RUNTIME=dev
+cmake -S . -B build-dlss -G "Visual Studio 17 2022" -A x64 -DNGX_SDK_DIR=C:/sdk/DLSS -DNGX_RUNTIME=dev
 cmake --build build-dlss --config Release
 build-dlss/Release/FrameUngen.exe --capability
 build-dlss/Release/FrameUngen.exe --verify 600 --trace trace.csv
@@ -56,7 +56,14 @@ build-dlss/Release/FrameUngen.exe --verify 600 --trace trace.csv
 
 Keys in the viewer or its console are `0` Off, `2` 2×, `p` pause, `c` forced cut and `q` quit.
 
-**Status** — 2× only. 3× to 6× stay disabled until 2× passes [validation](validation.md) on NVIDIA hardware. The policy tests already cover all five. No DLSS image has been generated yet.
+**Status** — 2× passes the hidden pixel check with real DLSS on one configuration. 3× to 6× are not implemented yet. The policy tests already cover all five.
+
+| Item | Measured 30 December 2026 |
+| --- | --- |
+| GPU, driver | RTX 5050 Laptop, 621.24 (32.0.16.2124), HAGS on, `MultiFrameCountMax` 5 |
+| Runtime | `nvngx_dlssg.dll` 310.9.16.0 |
+| `--verify 3600` | 3443 generated images presented, 157 held on cuts, 0 source frames exposed, object within 5.5 px of the midpoint of each 60 px step |
+| Not covered | Capture from a physical display, latency, `dev` and `rel` runtimes compared, RTX 40, any real game |
 
 ## Feasibility by target
 
