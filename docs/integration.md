@@ -33,7 +33,7 @@ Use the [guide][fg] pp. 17–22 and 96–104, [D3D12 bindings][helper] and [engi
 | `pHudless`, `pUI`, `pUIAlpha`, distortion | Null for the HUD-free test. If adding UI later, match tone mapping and follow premultiplied alpha guidance. | Shader readable if supplied |
 | `pOutputInterpFrame` | Separate UAV texture per index with same dimensions and format as input color. | `UNORDERED_ACCESS` |
 | `pOutputRealFrame` | Null in all viewer runs. | None |
-| `pOutputDisableInterpolation` | Separate default-heap UAV buffer per index, at least four bytes. First byte is authoritative. The SDK marks this optional. Frame Ungen requires it. [Definition][flag] | `UNORDERED_ACCESS` |
+| `pOutputDisableInterpolation` | Separate default-heap UAV buffer per index, at least four bytes. First byte is authoritative. The SDK marks this optional. Frame Degen requires it. [Definition][flag] | `UNORDERED_ACCESS` |
 | Readback | Four bytes per index in a readback heap buffer. Never pass the readback heap itself to NGX. | `COPY_DEST` |
 
 Supply [`NVSDK_NGX_DLSSG_Opt_Eval_Params`][params] even though its name suggests optional data. Value-initialize it, retain its member defaults and fill all relevant fields explicitly. Use row-major, post-multiply, unjittered view-to-clip and inverse, current-clip-to-previous-clip and inverse. Set world position, normalized right/up/forward, near/far planes, FOV in radians, aspect, projection type, depth inversion, camera-motion inclusion, invalid-vector sentinel, dilation, jitter and HDR flags consistently. Define valid zero motion distinctly from any invalid-vector sentinel. Keep color, depth and motion spatially aligned across the whole image.

@@ -1,6 +1,6 @@
 # Two modes and their roadmaps
 
-Frame Ungen offers two ways to get source frames from an installed game. The user picks one in the app. Both end in the same generated-only viewer.
+Frame Degen offers two ways to get source frames from an installed game. The user picks one in the app. Both end in the same generated-only viewer.
 
 | | Window | Injector |
 | --- | --- | --- |
@@ -15,7 +15,7 @@ Frame Ungen offers two ways to get source frames from an installed game. The use
 
 ## Shared parts
 
-* **Generator** — the same direct NGX path at 2×, described in [the implementation contract](integration.md). Frame Ungen runs DLSS itself in both modes. It never filters another program's output.
+* **Generator** — the same direct NGX path at 2×, described in [the implementation contract](integration.md). Frame Degen runs DLSS itself in both modes. It never filters another program's output.
 * **Admission** — the same [policy](integration.md#single-safe-route-to-the-viewer). Consecutive sources, seeded history, completed fence and a zero disable byte are all required.
 * **Viewer** — the same single write path. It can only copy an admitted candidate, and holds the last one otherwise.
 * **Guarantee** — the viewer presents generated images only. Input quality changes how good those images look, not which images are allowed. The game's own window still shows its normal frames, so they are visible whenever the viewer is hidden.
@@ -53,7 +53,7 @@ What their source shows:
 * **Depth** — watch depth views, clears and draws. The scene's depth is chosen among targets with the output's shape, mainly by how much is drawn into it. A flat one is rejected.
 * **Motion** — two-channel targets of the scene's size are candidates. Units, sign and jitter differ between engines, so vectors must be checked against how the picture moved.
 * **Camera** — search constant buffers for projection and clip-to-previous-clip matrices. The smaller project does this for known Unreal Engine layouts. MFG Unlocker can fall back to a synthetic camera with all motion in the vectors.
-* **Feeding DLSS** — both start Streamline inside the game and generate at the game's Present. Frame Ungen would not. It would share copies with our viewer process, which keeps the generated-only rule in one place and avoids the [reported Streamline flag problem](dlss.md#streamline-flag-investigation).
+* **Feeding DLSS** — both start Streamline inside the game and generate at the game's Present. Frame Degen would not. It would share copies with our viewer process, which keeps the generated-only rule in one place and avoids the [reported Streamline flag problem](dlss.md#streamline-flag-investigation).
 
 Proposed shape: a small D3D12 module loaded beside the game. It copies depth and motion where the game's own barriers state which state they are in. At Present it copies color on the game's queue, then signals a shared fence with frame number, size, camera and reset. The viewer opens the shared textures, runs DLSS and admits results exactly as in Window mode.
 

@@ -62,10 +62,10 @@ Record pass, fail or untested for **each** of 2×, 3×, 4×, 5× and 6×. Record
 
 ## Measurements and test artifacts
 
-Use [PresentMon v2.6.1 console](https://github.com/GameTechDev/PresentMon/blob/v2.6.1/README-ConsoleApplication.md) alongside application logs. Example for a future executable named `FrameUngen.exe` in a writable capture directory.
+Use [PresentMon v2.6.1 console](https://github.com/GameTechDev/PresentMon/blob/v2.6.1/README-ConsoleApplication.md) alongside application logs. Example for a future executable named `FrameDegen.exe` in a writable capture directory.
 
 ```powershell
-PresentMon.exe --process_name FrameUngen.exe --timed 60 --terminate_after_timed --qpc_time --track_frame_type --output_file viewer.csv
+PresentMon.exe --process_name FrameDegen.exe --timed 60 --terminate_after_timed --qpc_time --track_frame_type --output_file viewer.csv
 ```
 
 Keep dropped rows. Filter using process and `SwapChainAddress`. Align QPC timestamps with the host log. `DisplayedTime` of NA indicates a present that did not display. Frame-type tracking depends on application or driver instrumentation. A host that copies an NGX result into its own swap chain can appear as ordinary application rendering. Do not infer provenance from `FrameType`. Also account for [PresentMon's HAGS timing limitations](https://github.com/GameTechDev/PresentMon/blob/v2.6.1/README.md).

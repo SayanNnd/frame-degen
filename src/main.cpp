@@ -1,4 +1,4 @@
-// Frame Ungen lab: renders a moving object offscreen and shows only verified intermediate images.
+// Frame Degen lab: renders a moving object offscreen and shows only verified intermediate images.
 // First milestone of docs/README.md: 2x, fixed 1080p SDR, blocking reference path.
 #include <windows.h>
 #include <conio.h>
@@ -252,9 +252,9 @@ private:
         if (!opt.synthetic) {
             PWSTR local = nullptr;
             check(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local), "LocalAppData");
-            const std::filesystem::path data = std::filesystem::path(local) / "FrameUngen";
+            const std::filesystem::path data = std::filesystem::path(local) / "FrameDegen";
             CoTaskMemFree(local);
-#ifdef FRAMEUNGEN_DLSS
+#ifdef FRAMEDEGEN_DLSS
             std::filesystem::create_directories(data);
 #endif
             cap = dlss::init(device.Get(), data.c_str(), hags);
@@ -523,13 +523,13 @@ private:
         wc.lpfnWndProc = windowProc;
         wc.hInstance = GetModuleHandleW(nullptr);
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-        wc.lpszClassName = L"FrameUngenViewer";
+        wc.lpszClassName = L"FrameDegenViewer";
         if (!RegisterClassW(&wc)) fatal("RegisterClass", HRESULT_FROM_WIN32(GetLastError()));
         const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
         RECT r{0, 0, kWidth, kHeight};
         AdjustWindowRect(&r, style, FALSE);
         g_window = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, wc.lpszClassName,
-                                   opt.synthetic ? L"Frame Ungen - SYNTHETIC TEST, NOT DLSS" : L"Frame Ungen",
+                                   opt.synthetic ? L"Frame Degen - SYNTHETIC TEST, NOT DLSS" : L"Frame Degen",
                                    style, 0, 0, r.right - r.left, r.bottom - r.top, nullptr, nullptr, wc.hInstance, nullptr);
         if (!g_window) fatal("CreateWindow", HRESULT_FROM_WIN32(GetLastError()));
         cloak(true);
@@ -709,7 +709,7 @@ private:
 };
 
 const char* kUsage =
-    "FrameUngen [options]\n"
+    "FrameDegen [options]\n"
     "  (none)          DLSS 2x viewer. Requires a DLSS build and supported NVIDIA hardware.\n"
     "  --capability    Print the adapter, driver and DLSS mode report, then exit.\n"
     "  --synthetic     Test the viewer path with synthetic images and injected faults. Not DLSS.\n"

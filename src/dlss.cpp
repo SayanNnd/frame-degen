@@ -1,6 +1,6 @@
 #include "dlss.h"
 
-#ifndef FRAMEUNGEN_DLSS
+#ifndef FRAMEDEGEN_DLSS
 
 namespace dlss {
 Capability init(ID3D12Device*, const wchar_t*, bool) {

@@ -1,6 +1,6 @@
 # DLSS presentation design
 
-Performance figures are NVIDIA estimates. Frame Ungen benchmarks are pending.
+Performance figures are NVIDIA estimates. Frame Degen benchmarks are pending.
 
 ## What makes direct NGX viable
 

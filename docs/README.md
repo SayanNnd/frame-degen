@@ -1,12 +1,12 @@
-# Frame Ungen
+# Frame Degen
 
-Frame Ungen aims to show only AI-generated intermediate frames from games. The first target is NVIDIA DLSS Frame Generation on Windows with Direct3D 12. AMD FSR support is planned.
+Frame Degen aims to show only AI-generated intermediate frames from games. The first target is NVIDIA DLSS Frame Generation on Windows with Direct3D 12. AMD FSR support is planned.
 
 ## How it works
 
 The game renders source frames offscreen and supplies color, depth, motion vectors and camera data to DLSS. A single presentation path controls the viewer’s swap chain. The viewer opens on the first verified intermediate image. If generation skips a frame, the last verified image stays visible until the next one is ready. The viewer never selects the game’s color buffer.
 
-NVIDIA’s [DLSS-FG guide, printed pp. 21–24 and 102–103](https://github.com/NVIDIA/DLSS/blob/v310.9.16/doc/DLSS-FG%20Programming%20Guide.pdf) describes how direct NGX gives the host an interpolated texture, an optional real texture and a per-evaluation disable signal. **When interpolation is disabled, the interpolated texture contains a copy of the real frame.** Reading the signal is essential. Frame Ungen omits the rendered frames from NVIDIA’s usual alternating sequence. See the status below for what has been tested on hardware.
+NVIDIA’s [DLSS-FG guide, printed pp. 21–24 and 102–103](https://github.com/NVIDIA/DLSS/blob/v310.9.16/doc/DLSS-FG%20Programming%20Guide.pdf) describes how direct NGX gives the host an interpolated texture, an optional real texture and a per-evaluation disable signal. **When interpolation is disabled, the interpolated texture contains a copy of the real frame.** Reading the signal is essential. Frame Degen omits the rendered frames from NVIDIA’s usual alternating sequence. See the status below for what has been tested on hardware.
 
 ## What people would see
 
@@ -42,13 +42,13 @@ For DLSS, obtain [DLSS SDK v310.9.16](https://github.com/NVIDIA/DLSS/releases/ta
 ```powershell
 cmake -S . -B build-dlss -G "Visual Studio 17 2022" -A x64 -DNGX_SDK_DIR=C:/sdk/DLSS -DNGX_RUNTIME=dev
 cmake --build build-dlss --config Release
-build-dlss/Release/FrameUngen.exe --capability
-build-dlss/Release/FrameUngen.exe --verify 600 --trace trace.csv
+build-dlss/Release/FrameDegen.exe --capability
+build-dlss/Release/FrameDegen.exe --verify 600 --trace trace.csv
 ```
 
 | Command | Purpose |
 | --- | --- |
-| `FrameUngen.exe` | DLSS 2× viewer window. Exits with code 2 and the reason when any requirement fails. |
+| `FrameDegen.exe` | DLSS 2× viewer window. Exits with code 2 and the reason when any requirement fails. |
 | `--capability` | Adapter, driver, HAGS, Reflex, NGX and mode report. |
 | `--synthetic` | Viewer with synthetic images, cuts and injected faults. Add `--warp` for the software adapter. |
 | `--verify N` | Run N source frames without a window and compare pixels just before Present. Exits with code 1 on a fault. Add `--show` to see it. |

@@ -20,7 +20,7 @@ The public field also exists in [FidelityFX SDK v1.1.4][legacy], with a correspo
 | Partial generation rectangle or separately composited UI | Pixels outside the rectangle come from the current image. UI may be added afterwards. Decide whether to preserve the HUD, and mask areas outside the generated scene if required. [Shader][shader] · [UI composition][ui] · [Letterboxing][color] |
 | Dispatch failure | The FSR 3 DX12 code initializes `numGeneratedFrames` to one, drops commands on callback failure and separately tests the count to select an output. A nonzero count alone cannot prove a valid write. [Dispatch][dispatch] |
 
-## Strict display policy for Frame Ungen
+## Strict display policy for Frame Degen
 
 Keep the viewer hidden until the first verified interpolation. On a reset or rejected result, hold the last displayed image. Keep calling the game’s proxy `Present` so generation can progress. In a controlled integration, use [`presentCallback`][ui] to inspect [`isGeneratedFrame` and `frameID`][callback] and write the entire `outputSwapChainBuffer`. If the proxy must present on every call, retain a separate GPU copy of the last verified output and copy it into the full destination on rejection. Fence its lifetime and count that repeat as a hold. When no safe copy exists, keep the audience surface hidden. If the proxy cannot enforce this, use a separate viewer that only receives verified images. AMD documents callback delivery even with FG disabled. Protect the final output independently during swapchain replacement or callback removal. [Disabled FG][disabled] · [Shutdown][shutdown] · [Synchronization][sync]
 
