@@ -17,7 +17,7 @@ set(NGX_RUNTIME "dev" CACHE STRING "nvngx_dlssg.dll flavour to copy beside the e
 add_compile_options(/W4 /WX /permissive- /utf-8)
 add_compile_definitions(UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 
-add_executable(FrameDegen src/main.cpp src/dlss.cpp src/capture.cpp src/motion.cpp)
+add_executable(FrameDegen src/main.cpp src/dlss.cpp src/capture.cpp src/motion.cpp src/panel.cpp)
 target_link_libraries(FrameDegen PRIVATE d3d11 d3d12 d3dcompiler dxgi dwmapi gdi32 user32 windowsapp)
 
 if(NGX_SDK_DIR)
@@ -36,6 +36,9 @@ enable_testing()
 add_executable(policy_test tests/policy_test.cpp)
 target_include_directories(policy_test PRIVATE src)
 add_test(NAME policy COMMAND policy_test)
+add_executable(meter_test tests/meter_test.cpp)
+target_include_directories(meter_test PRIVATE src)
+add_test(NAME meter COMMAND meter_test)
 # WARP makes this independent of the GPU. No window is shown.
 add_test(NAME viewer COMMAND FrameDegen --synthetic --warp --verify 240 --trace viewer-trace.csv)
 add_test(NAME motion COMMAND FrameDegen --synthetic --estimate --warp --verify 12)

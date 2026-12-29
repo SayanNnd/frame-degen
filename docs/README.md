@@ -54,7 +54,7 @@ Use an offline single-player game in borderless or windowed mode, with HDR off. 
 build-dlss/Release/FrameDegen.exe
 ```
 
-Pick the game's number and switch to the game. The viewer covers the game while the game is in front and lets mouse and keyboard through. `Ctrl+Alt+F9` switches between the game's own picture and 2×. `Ctrl+Alt+F10` quits. Windows draws a yellow border around the captured window. To skip the questions, use `--window "part of the title"`.
+Pick the game's number and switch to the game. The viewer covers the game while the game is in front and lets mouse and keyboard through. `Ctrl+Alt+F9` switches between the game's own picture and 2×. `Ctrl+Alt+F8` switches the stats meter. `Ctrl+Alt+F10` quits. Windows draws a yellow border around the captured window. To skip the questions, use `--window "part of the title"`.
 
 Expect more delay than normal play, and about as many images per second as the game itself renders. The [limits](plan.md#window-mode) explain why. **How the viewer looks over a real game has not been tested yet.**
 
@@ -67,9 +67,28 @@ Expect more delay than normal play, and about as many images per second as the g
 | `--estimate` | Lab with estimated motion and flat depth, as in Window mode. Reports the share of wrong vectors. |
 | `--synthetic` | Lab with synthetic images, cuts and injected faults. Add `--warp` for the software adapter. |
 | `--verify N` | Run N source frames without a window and compare pixels just before Present. Exits with code 1 on a fault. Add `--show` to see it, Lab only. |
-| `--trace FILE`, `--debug-layer` | CSV line per source frame. D3D12 validation, which needs the Graphics Tools feature. |
+| `--no-meter` | Start without the stats meter. |
+| `--trace FILE`, `--debug-layer` | CSV line per source frame, with the meter's numbers. D3D12 validation, which needs the Graphics Tools feature. |
 
-Keys in the Lab viewer or in the console are `0` Off, `2` 2×, `p` pause, `c` forced cut and `q` quit.
+Keys in the Lab viewer or in the console are `0` Off, `2` 2×, `p` pause, `c` forced cut, `m` meter and `q` quit.
+
+### Stats meter
+
+The panel in the top left corner is on by default. Start with `--no-meter` to leave it out. It is drawn on an approved image just before Present, so DLSS never sees it. Rates and times cover the last two seconds, and the text changes four times a second while new images arrive.
+
+| Line | Meaning |
+| --- | --- |
+| Real | New source frames per second, captured from the game or rendered by the Lab. Repeated pictures do not count. This can be lower than the game's own rate. |
+| AI | Different generated images presented per second. |
+| Total | Real + AI, the number that ordinary frame generation would show. **Real frames are counted here but never displayed.** |
+| Displayed | What Frame Degen sends to the display. At 2× this is the AI rate. |
+| Held | Sources that gave no new image, split into cuts, images rejected by the generator and failed generations. |
+| Pictures skipped, repeated | Older captures dropped for a newer one, and captures without a change. Windows does not report frames that it dropped itself. |
+| Capture pickup | From Windows delivering the picture until Frame Degen takes it. |
+| Present and wait | Drawing, Present and waiting for the display's turn. |
+| Delay to Present | Estimate, from delivery until Present returns. The time before Windows delivers a picture and the display's own delay are missing. |
+
+Values that are not measured show `n/a`. `--trace FILE` writes the same numbers for every source frame, without images or window titles.
 
 **Status** — 2× passes the hidden pixel check with real DLSS on one configuration, in the Lab and with a captured test window. 3× to 6× are not implemented yet. The policy tests already cover all five.
 
@@ -80,6 +99,7 @@ Keys in the Lab viewer or in the console are `0` Off, `2` 2×, `p` pause, `c` fo
 | `--verify 3600` | 3443 generated images presented, 157 held on cuts, 0 source frames exposed, object within 5.5 px of the midpoint of each 60 px step |
 | `--estimate --verify 600` | 573 presented, 27 held. 2.9% of the checked vectors were more than 1 px off, mostly beside uncovered background. Object within 12 px of the midpoint of each 60 px step |
 | Window mode, 3000 captured frames of our own 1280×800 test window | 2915 presented, 85 held, 333 repeated pictures skipped. Object within 6 px of the midpoint. 14.5 ms on average from capture to Present returning, 28.5 ms at most |
+| Meter, 600 captured frames | Real 29.0 and AI 28.5 per second, equal to a recount from the trace. Costs about 0.5 ms per image |
 | Not covered | The viewer displayed over another window, capture from a physical display, latency, `dev` and `rel` runtimes compared, RTX 40, any real game |
 
 ## CI and releases

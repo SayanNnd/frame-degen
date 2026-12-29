@@ -31,6 +31,8 @@ struct WindowCapture::State {
     winrt::handle arrived{CreateEventW(nullptr, FALSE, FALSE, nullptr)};
     std::atomic<bool> closed = false;
     RECT picture{};
+    std::atomic<int64_t> delivered = 0;
+    uint64_t skipped = 0;
 };
 
 WindowCapture::WindowCapture() : s(std::make_unique<State>()) {}
@@ -91,7 +93,12 @@ void WindowCapture::open(HWND window, IDXGIAdapter* adapter, ID3D12Device* devic
     if (winrt::Windows::Foundation::Metadata::ApiInformation::IsPropertyPresent(L"Windows.Graphics.Capture.GraphicsCaptureSession", L"MinUpdateInterval"))
         s->session.MinUpdateInterval(std::chrono::milliseconds(1)); // the default can limit the rate
     State* state = s.get();
-    s->pool.FrameArrived([state](auto&&, auto&&) { SetEvent(state->arrived.get()); });
+    s->pool.FrameArrived([state](auto&&, auto&&) {
+        LARGE_INTEGER now;
+        QueryPerformanceCounter(&now);
+        state->delivered = now.QuadPart;
+        SetEvent(state->arrived.get());
+    });
     s->item.Closed([state](auto&&, auto&&) { state->closed = true; SetEvent(state->arrived.get()); });
     s->session.StartCapture();
 }
@@ -100,7 +107,10 @@ WindowCapture::Status WindowCapture::acquire(DWORD timeoutMs, ID3D12CommandQueue
     WaitForSingleObject(s->arrived.get(), timeoutMs);
     if (s->closed) return Status::Closed;
     wgc::Direct3D11CaptureFrame frame{nullptr};
-    while (auto next = s->pool.TryGetNextFrame()) frame = next; // newest only, older ones would add delay
+    while (auto next = s->pool.TryGetNextFrame()) { // newest only, older ones would add delay
+        if (frame) ++s->skipped;
+        frame = next;
+    }
     if (!frame) return Status::None;
     if (frame.ContentSize() != s->size) return Status::Resized;
     com_ptr<ID3D11Texture2D> from;
@@ -113,4 +123,6 @@ WindowCapture::Status WindowCapture::acquire(DWORD timeoutMs, ID3D12CommandQueue
 }
 
 ID3D12Resource* WindowCapture::texture() const { return s->texture.get(); }
+int64_t WindowCapture::delivered() const { return s->delivered; }
+uint64_t WindowCapture::skipped() const { return s->skipped; }
 RECT WindowCapture::picture() const { return s->picture; }

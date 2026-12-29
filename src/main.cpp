@@ -16,11 +16,14 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <string>
 
 #include "capture.h"
 #include "dlss.h"
+#include "meter.h"
 #include "motion.h"
+#include "panel.h"
 #include "policy.h"
 #include "verify.h"
 
@@ -31,7 +34,7 @@ namespace {
 constexpr UINT kLabWidth = 1920, kLabHeight = 1080;
 constexpr DXGI_FORMAT kColorFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
 constexpr int kSourceHz = 60, kStep = 60, kStartX = 150, kEndX = 1470, kObjectSize = 300, kObjectY = 390;
-constexpr int kToggleKey = 1, kQuitKey = 2;
+constexpr int kToggleKey = 1, kQuitKey = 2, kMeterKey = 3;
 constexpr uint32_t kMode = 2; // docs/README.md: prove 2x before enabling the other multipliers
 // The software adapter needs over 5 s for one motion estimate on a two-core CI runner.
 constexpr DWORD kGpuTimeoutMs = 5000, kSoftwareTimeoutMs = 60000, kCaptureTimeoutMs = 5000;
@@ -43,7 +46,7 @@ struct Options {
     Mode mode = Mode::Unset;
     HWND target = nullptr; // Window mode
     std::wstring targetName;
-    bool synthetic = false, warp = false, debug = false, capability = false, show = false, estimate = false, listWindows = false;
+    bool synthetic = false, warp = false, debug = false, capability = false, show = false, estimate = false, listWindows = false, meter = true;
     uint64_t verify = 0;
     std::wstring trace;
     bool windowed() const { return !verify || show; } // automated runs never put a window on screen
@@ -57,7 +60,7 @@ void check(HRESULT hr, const char* what) {
 }
 
 struct Controls {
-    bool on = true, paused = false, focusLost = false, minimized = false, cut = false, surfaceLost = false, quit = false;
+    bool on = true, paused = false, focusLost = false, minimized = false, cut = false, surfaceLost = false, quit = false, meter = true;
     bool overlay = false;   // Window mode: the game keeps the focus
     bool automated = false; // --verify runs must not depend on who holds focus
 } g_controls;
@@ -77,6 +80,7 @@ void onKey(int key) {
     case '2': g_controls.on = true; puts("2x, up to 1 generated image per pair, originals hidden"); break;
     case 'p': g_controls.paused = !g_controls.paused; puts(g_controls.paused ? "Paused, holding" : "Resumed"); break;
     case 'c': g_controls.cut = true; puts("Forced cut"); break;
+    case 'm': g_controls.meter = !g_controls.meter; puts(g_controls.meter ? "Meter on" : "Meter off"); break;
     case 'q': case 27: g_controls.quit = true; break;
     }
 }
@@ -146,7 +150,7 @@ double objectCenter(const std::vector<uint8_t>& image, UINT width) {
 
 class App {
 public:
-    explicit App(const Options& options) : opt(options) {}
+    explicit App(const Options& options) : opt(options) { g_controls.meter = opt.meter; }
 
     int run() {
         createDevice();
@@ -171,12 +175,17 @@ public:
             submit();
         }
         if (windowMode()) puts("Input estimated from the captured picture: motion vectors. Depth is flat. The interface may smear.\n"
-                               "Anywhere: Ctrl+Alt+F9 Off or 2x, Ctrl+Alt+F10 quit. In this console: 0, 2, p, c, q.");
-        else puts("Controls: 0 Off, 2 2x, p pause, c cut, q quit");
+                               "Anywhere: Ctrl+Alt+F9 Off or 2x, Ctrl+Alt+F8 meter, Ctrl+Alt+F10 quit. In this console: 0, 2, p, c, m, q.");
+        else puts("Controls: 0 Off, 2 2x, p pause, c cut, m meter, q quit");
+        startMeter();
         windowMode() ? captureLoop() : loop();
+        const double ended = seconds();
         ShowWindow(g_window, SW_HIDE);
         drain(); // Present queues work after the last submission
         dlss::shutdown();
+        printf("Meter in the last %.0f s: real %s, AI %s, held %s per second. Counted over the whole %.1f s run: %.1f, %.1f, %.1f\n", meter::kWindow,
+               meter::number(meters.real.rate(ended)).c_str(), meter::number(meters.ai.rate(ended)).c_str(), meter::number(meters.held.rate(ended)).c_str(),
+               ended - started, double(source) / (ended - started), double(shown) / (ended - started), double(held) / (ended - started));
         return report();
     }
 
@@ -202,6 +211,15 @@ private:
     HANDLE fenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     UINT64 fenceValue = 0;
     std::string manifest;
+
+    // Stats meter. Everything here is measured, anything unknown stays empty and shows as n/a.
+    struct Frame { double began = 0; std::optional<double> delivered, capture, motion, dlss, present, process, delay, meter; } frame;
+    struct Meters { meter::Rolling real, ai, held, capture, motion, dlss, present, process, delay, meter; } meters;
+    double ticksPerSecond = 0, started = 0, panelTime = -1;
+    uint64_t cuts = 0, rejected = 0, failed = 0;
+    std::string lastHold = "none";
+    std::wstring gpu;
+    Panel panel;
     FILE* trace = nullptr;
 
     policy::History history;
@@ -265,6 +283,7 @@ private:
         LARGE_INTEGER driver{};
         adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &driver);
         const bool hags = hagsEnabled(desc.AdapterLuid);
+        gpu = desc.Description;
         char line[512];
         snprintf(line, sizeof line, "Adapter: %ls (vendor 0x%04X device 0x%04X), driver %u.%u.%u.%u\nHAGS: %s\n",
                  desc.Description, desc.VendorId, desc.DeviceId, HIWORD(driver.HighPart), LOWORD(driver.HighPart),
@@ -381,6 +400,7 @@ private:
             list->ResourceBarrier(1, &out);
             submit();
         }
+        check(panel.create(device.Get(), width, height), "Stats panel");
         if (opt.verify) {
             motionReadback = buffer(D3D12_HEAP_TYPE_READBACK, kLabWidth * 8, kCopyDest);
             for (ComPtr<ID3D12Resource>& r : {std::ref(colorReadback), std::ref(candidateReadback), std::ref(viewerReadback)})
@@ -654,13 +674,96 @@ private:
         revealed = false;
     }
 
+    // ---- Stats meter
+
+    double seconds() const { return double(now()) / ticksPerSecond; }
+
+    void startMeter() {
+        LARGE_INTEGER frequency;
+        QueryPerformanceFrequency(&frequency);
+        ticksPerSecond = double(frequency.QuadPart);
+        started = seconds();
+        for (meter::Rolling* r : {&meters.real, &meters.ai, &meters.held}) r->start(started);
+    }
+
+    std::optional<double> videoMemory() const { // MB used by this process
+        ComPtr<IDXGIAdapter3> adapter3;
+        DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+        if (FAILED(adapter.As(&adapter3)) || FAILED(adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) return {};
+        return double(info.CurrentUsage) / (1 << 20);
+    }
+
+    std::wstring panelText(double t) {
+        std::wstring text;
+        auto line = [&](const wchar_t* format, auto... values) {
+            wchar_t row[Panel::kColumns + 1];
+            _snwprintf_s(row, _TRUNCATE, format, values...);
+            text += row;
+            text += L'\n';
+        };
+        auto fps = [&](const wchar_t* label, std::optional<double> value) { line(L"%-30ls %8hs fps", label, meter::number(value).c_str()); };
+        auto timing = [&](const wchar_t* label, meter::Rolling& r) {
+            line(L"%-26ls %8hs %8hs", label, meter::number(r.average(t)).c_str(), meter::number(r.percentile(t, 95)).c_str());
+        };
+        const auto real = meters.real.rate(t), ai = meters.ai.rate(t);
+        line(L"FRAME DEGEN  %ls", opt.synthetic ? L"SYNTHETIC, NOT DLSS" : L"DLSS 2x active");
+        fps(L"Real, captured or rendered", real);
+        fps(L"AI, unique generated", ai);
+        fps(L"Total, real + AI", meter::sum(real, ai));
+        fps(L"Displayed, AI only", ai); // at 2x every image sent to the display is a new generated one
+        line(L"%-30ls %8hs /s", L"Held, no new image", meter::number(meters.held.rate(t)).c_str());
+        line(L"Held %llu: cuts %llu rejected %llu failed %llu", held, cuts, rejected, failed);
+        line(L"Last hold: %hs", lastHold.c_str());
+        if (windowMode()) line(L"Pictures skipped %llu, repeated %llu", capture.skipped(), repeats);
+        else line(L"Pictures skipped n/a, repeated n/a");
+        line(L"%-26ls %8ls %8ls", L"Milliseconds", L"average", L"95%");
+        timing(L"Capture pickup", meters.capture);
+        timing(L"Motion estimate", meters.motion);
+        timing(opt.synthetic ? L"Synthetic images" : L"DLSS and checks", meters.dlss);
+        timing(L"Present and wait", meters.present);
+        timing(L"All processing", meters.process);
+        timing(L"Delay to Present, est.", meters.delay);
+        line(L"  (without the display's own delay)");
+        timing(L"This meter", meters.meter);
+        line(L"Reflex low latency: %ls", opt.synthetic ? L"n/a" : dlss::lowLatencyOn() ? L"on" : L"off");
+        line(L"Input %ux%u, output %ux%u", width, height, width, height);
+        line(L"%ls", gpu.c_str());
+        line(L"Video memory, this app: %hs MB", meter::number(videoMemory()).c_str());
+        return text;
+    }
+
+    // The two images agree everywhere except under the panel.
+    bool sameOutsidePanel(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, bool covered) const {
+        if (a.size() != b.size()) return false;
+        const size_t row = size_t(width) * 4, left = covered ? size_t(panel.width()) * 4 : 0;
+        for (UINT y = 0; y < height; ++y) {
+            const size_t from = covered && y < panel.height() ? left : 0;
+            if (memcmp(&a[y * row] + from, &b[y * row] + from, row - from)) return false;
+        }
+        return true;
+    }
+
+    bool panelIntact(const std::vector<uint8_t>& image) const {
+        for (UINT y = 0; y < panel.height(); ++y)
+            if (memcmp(&image[size_t(y) * width * 4], panel.row(y), size_t(panel.width()) * 4)) return false;
+        return true;
+    }
+
     HRESULT present(verify::Sample* sample) {
+        const double before = seconds();
+        const bool covered = g_controls.meter;
+        if (covered) {
+            if (before - panelTime >= 0.25) { panel.render(panelText(before)); panelTime = before; }
+            frame.meter = (seconds() - before) * 1000;
+            meters.meter.add(before, *frame.meter);
+        }
         ComPtr<ID3D12Resource> back;
         check(swapChain->GetBuffer(swapChain->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&back)), "GetBuffer");
         beginList();
         auto in = transition(back.Get(), D3D12_RESOURCE_STATE_PRESENT, kCopyDest);
         list->ResourceBarrier(1, &in);
         list->CopyResource(back.Get(), candidate.Get());
+        if (covered) panel.record(list.Get(), back.Get()); // only ever on the swap chain, after admission
         if (sample) {
             auto toRead = transition(back.Get(), kCopyDest, kCopySource);
             list->ResourceBarrier(1, &toRead);
@@ -672,9 +775,9 @@ private:
         if (sample) {
             readImage(viewerReadback.Get(), viewerImage);
             sample->index = 1;
-            sample->matchesCandidate = viewerImage == candidateImage;
-            sample->matchesPrevious = viewerImage == previousColor;
-            sample->matchesCurrent = viewerImage == currentColor;
+            sample->matchesCandidate = sameOutsidePanel(viewerImage, candidateImage, covered) && (!covered || panelIntact(viewerImage));
+            sample->matchesPrevious = sameOutsidePanel(viewerImage, previousColor, covered);
+            sample->matchesCurrent = sameOutsidePanel(viewerImage, currentColor, covered);
             sample->center = objectCenter(viewerImage, width);
         }
         if (!opt.synthetic) mark(Marker::PresentStart);
@@ -704,7 +807,8 @@ private:
         }
         LARGE_INTEGER hz;
         QueryPerformanceFrequency(&hz);
-        fprintf(trace, "# qpc_hz %lld\nqpc,source,epoch,serial,mode,index,reset,evaluated,fence,disable,verdict,action,present_hr\n", hz.QuadPart);
+        fprintf(trace, "# qpc_hz %lld\nqpc,source,epoch,serial,mode,index,reset,evaluated,fence,disable,verdict,action,present_hr,"
+                       "real_fps,ai_fps,total_fps,held_per_s,capture_ms,motion_ms,dlss_ms,present_ms,process_ms,delay_ms,meter_ms,skipped,repeated,vram_mb\n", hz.QuadPart);
     }
 
     static int64_t now() {
@@ -716,7 +820,7 @@ private:
     void pump() {
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-            if (msg.message == WM_HOTKEY) onKey(msg.wParam == kQuitKey ? 'q' : g_controls.on ? '0' : '2');
+            if (msg.message == WM_HOTKEY) onKey(msg.wParam == kQuitKey ? 'q' : msg.wParam == kMeterKey ? 'm' : g_controls.on ? '0' : '2');
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -751,6 +855,7 @@ private:
     }
 
     void step() {
+        frame = {seconds()};
         ++source;
         if (!opt.synthetic) { mark(Marker::SimulationStart); mark(Marker::Input); }
         const bool cut = source == 1 || g_controls.cut || objectX + kStep > kEndX;
@@ -766,6 +871,8 @@ private:
     void captureLoop() {
         g_controls.automated = opt.verify != 0;
         g_controls.overlay = true;
+        if (!opt.verify && !RegisterHotKey(nullptr, kMeterKey, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_F8))
+            puts("Another program uses Ctrl+Alt+F8. Use m in this console.");
         if (!opt.verify && !(RegisterHotKey(nullptr, kToggleKey, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_F9) &&
                              RegisterHotKey(nullptr, kQuitKey, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_F10)))
             puts("Another program uses Ctrl+Alt+F9 or Ctrl+Alt+F10. Use the console keys.");
@@ -805,6 +912,9 @@ private:
             last = arrived;
             rest = true;
             ++source;
+            frame = {double(arrived) / ticksPerSecond, double(capture.delivered()) / ticksPerSecond};
+            frame.capture = std::max(0.0, frame.began - *frame.delivered) * 1000; // a newer frame may arrive while this one is read
+            frame.motion = 1000.0 * double(analyzed - arrived) / double(hz.QuadPart);
             mark(Marker::SimulationStart);
             mark(Marker::Input);
             mark(Marker::SimulationEnd);
@@ -841,7 +951,10 @@ private:
 
     void finishSource(bool cut) {
         const policy::Batch batch = history.begin(source, kMode, cut);
+        const double generating = seconds();
         const policy::Result result = generate(batch);
+        const double generated = seconds();
+        frame.dlss = (generated - generating) * 1000;
         const policy::Verdict verdict = history.finish(batch, {result});
 
         verify::Sample sample{source, batch.epoch, kMode};
@@ -854,12 +967,36 @@ private:
         const bool admit = verdict == policy::Verdict::Admit && history.current(batch) && !g_controls.surfaceLost;
         HRESULT hr = S_OK;
         if (admit) { hr = present(opt.verify ? &sample : nullptr); ++shown; }
-        else ++held;
+        else {
+            ++held;
+            ++(verdict == policy::Verdict::Seeding ? cuts : verdict == policy::Verdict::Disabled ? rejected : failed);
+            lastHold = verdict == policy::Verdict::Seeding ? "scene cut or restart" : verdict == policy::Verdict::Disabled ? "rejected by the generator" :
+                       verdict == policy::Verdict::Incomplete ? "generation failed" : "out of date";
+        }
+        const double finished = seconds();
+        frame.process = (finished - frame.began) * 1000;
+        if (admit) {
+            frame.present = (finished - generated) * 1000;
+            if (frame.delivered) frame.delay = (finished - *frame.delivered) * 1000;
+        }
+        meters.real.add(finished);
+        (admit ? meters.ai : meters.held).add(finished);
+        for (const auto& [value, to] : {std::pair(frame.capture, &meters.capture), {frame.motion, &meters.motion}, {frame.dlss, &meters.dlss},
+                                        {frame.present, &meters.present}, {frame.process, &meters.process}, {frame.delay, &meters.delay}})
+            if (value) to->add(finished, *value);
         if (opt.verify) samples.push_back(sample);
-        if (trace)
-            fprintf(trace, "%lld,%llu,%llu,%llu,%u,1,%d,%d,%llu,%u,%s,%s,0x%08lX\n", now(), source, batch.epoch, batch.serial, batch.mode,
+        if (trace) {
+            fprintf(trace, "%lld,%llu,%llu,%llu,%u,1,%d,%d,%llu,%u,%s,%s,0x%08lX", now(), source, batch.epoch, batch.serial, batch.mode,
                     batch.reset, result.evaluated, fenceValue, result.disable, policy::name(verdict),
                     admit ? "present" : revealed ? "hold" : "hidden", hr);
+            const auto real = meters.real.rate(finished), ai = meters.ai.rate(finished);
+            for (const auto& value : {real, ai, meter::sum(real, ai), meters.held.rate(finished), frame.capture, frame.motion, frame.dlss, frame.present,
+                                      frame.process, frame.delay, frame.meter})
+                fprintf(trace, ",%s", meter::number(value, "").c_str());
+            if (windowMode()) fprintf(trace, ",%llu,%llu", capture.skipped(), repeats);
+            else fputs(",,", trace);
+            fprintf(trace, ",%s\n", meter::number(videoMemory(), "").c_str());
+        }
     }
 
     int report() {
@@ -977,6 +1114,7 @@ const char* kUsage =
     "  --warp          Use the software adapter.\n"
     "  --verify N      Run N source frames, compare pixels before Present, exit 1 on any fault.\n"
     "                  Runs without showing a window. In Window mode it needs the test window, see docs.\n"
+    "  --no-meter      Start without the stats panel. Ctrl+Alt+F8 or m switches it.\n"
     "  --show          Lab only. Show the viewer window during --verify.\n"
     "  --trace FILE    Write a CSV line per source frame.\n"
     "  --debug-layer   Enable D3D12 validation and fail on its messages.\n";
@@ -988,6 +1126,7 @@ bool parse(int argc, wchar_t** argv, Options& opt) {
         else if (arg == L"--estimate") opt.estimate = true;
         else if (arg == L"--warp") opt.warp = true;
         else if (arg == L"--debug-layer") opt.debug = true;
+        else if (arg == L"--no-meter") opt.meter = false;
         else if (arg == L"--show") opt.show = true;
         else if (arg == L"--capability") opt.capability = true;
         else if (arg == L"--list-windows") opt.listWindows = true;
